@@ -1,0 +1,47 @@
+{
+  "name": "kottravai-rural-erp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rural Manufacturing ERP (Kottravai CS-05) - Modular Monolith Monorepo",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @kottravai/shared build && pnpm --parallel --filter @kottravai/api --filter @kottravai/web dev",
+    "dev:api": "pnpm --filter @kottravai/shared build && pnpm --filter @kottravai/api dev",
+    "dev:web": "pnpm --filter @kottravai/shared build && pnpm --filter @kottravai/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm --filter @kottravai/shared build && pnpm -r typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:validate": "pnpm --filter @kottravai/api db:validate",
+    "db:generate": "pnpm --filter @kottravai/api db:generate",
+    "db:migrate": "pnpm --filter @kottravai/api exec prisma migrate dev",
+    "db:deploy": "pnpm --filter @kottravai/api exec prisma migrate deploy",
+    "test:e2e": "playwright test",
+    "clean": "pnpm -r clean"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^24.10.0",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "esbuild",
+      "prisma"
+    ]
+  }
+}

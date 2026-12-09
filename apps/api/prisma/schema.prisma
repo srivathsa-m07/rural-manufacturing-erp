@@ -1,0 +1,735 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum SalesOrderStatus {
+  DRAFT
+  CONFIRMED
+  IN_PRODUCTION
+  FULFILLED
+  CANCELLED
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum InventoryItemType {
+  RAW_MATERIAL
+  FINISHED_PRODUCT
+}
+
+enum InventoryMovementType {
+  RECEIPT
+  ISSUE
+  ADJUSTMENT
+}
+
+enum ProductionPlanStatus {
+  DRAFT
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ProductionBatchStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  HOLD
+  CANCELLED
+}
+
+enum WorkAssignmentStatus {
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum QualityOutcome {
+  PENDING
+  PASSED
+  FAILED
+  REWORK
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  LEAVE
+}
+
+enum RateBasis {
+  PER_UNIT
+  PER_HOUR
+  PER_DAY
+}
+
+enum EarningStatus {
+  PENDING
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSED
+  FAILED
+  CANCELLED
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  STATUS_CHANGE
+}
+
+// ============================================================================
+// A. Shared Foundation
+// ============================================================================
+
+model Role {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users User[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  fullName     String
+  passwordHash String?
+  isActive     Boolean  @default(true)
+  roleId       String
+  clusterId    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  role               Role                @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  cluster            ArtisanCluster?     @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  artisanProfile     Artisan?
+  refreshTokens      RefreshToken[]
+  goodsReceipts      GoodsReceipt[]
+  inventoryMovements InventoryMovement[]
+  qualityInspections QualityInspection[]
+  paymentRecords     PaymentRecord[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+
+  @@index([roleId])
+  @@index([clusterId])
+}
+
+model RefreshToken {
+  id           String    @id @default(cuid())
+  userId       String
+  tokenHash    String    @unique
+  familyId     String
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model ArtisanCluster {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  region    String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users              User[]
+  artisans           Artisan[]
+  inventoryLocations InventoryLocation[]
+  productionPlans    ProductionPlan[]
+  productionBatches  ProductionBatch[]
+  attendanceRecords  AttendanceRecord[]
+  workRates          WorkRate[]
+}
+
+model Customer {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  contactName String?
+  phone       String?
+  email       String?
+  address     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  salesOrders SalesOrder[]
+}
+
+model Supplier {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  contactName String?
+  phone       String?
+  email       String?
+  address     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+}
+
+model Product {
+  id                String   @id @default(cuid())
+  sku               String   @unique
+  name              String
+  category          String?
+  unitOfMeasure     String
+  standardUnitPrice Decimal  @db.Decimal(14, 2)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  salesOrderItems    SalesOrderItem[]
+  inventoryMovements InventoryMovement[]
+  productionBatches  ProductionBatch[]
+  workRates          WorkRate[]
+  bomItems           BomItem[]
+}
+
+model RawMaterial {
+  id               String   @id @default(cuid())
+  sku              String   @unique
+  name             String
+  unitOfMeasure    String
+  standardUnitCost Decimal  @db.Decimal(14, 2)
+  reorderThreshold Decimal? @db.Decimal(14, 3)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  purchaseOrderItems PurchaseOrderItem[]
+  goodsReceiptItems  GoodsReceiptItem[]
+  inventoryMovements InventoryMovement[]
+  bomItems           BomItem[]
+}
+
+model InventoryLocation {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  clusterId String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cluster            ArtisanCluster?     @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  goodsReceipts      GoodsReceipt[]
+  inventoryMovements InventoryMovement[]
+
+  @@index([clusterId])
+}
+
+// ============================================================================
+// B. Orders and Procurement
+// ============================================================================
+
+model SalesOrder {
+  id          String           @id @default(cuid())
+  orderNumber String           @unique
+  customerId  String
+  status      SalesOrderStatus @default(DRAFT)
+  orderDate   DateTime         @default(now())
+  dueDate     DateTime?
+  totalAmount Decimal          @db.Decimal(14, 2)
+  notes       String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  items           SalesOrderItem[]
+  productionPlans ProductionPlan[]
+  dispatches      OrderDispatch[]
+
+  @@index([customerId])
+  @@index([status])
+  @@index([orderDate])
+}
+
+model SalesOrderItem {
+  id           String   @id @default(cuid())
+  salesOrderId String
+  productId    String
+  quantity     Decimal  @db.Decimal(14, 3)
+  unitPrice    Decimal  @db.Decimal(14, 2)
+  lineTotal    Decimal  @db.Decimal(14, 2)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([salesOrderId])
+  @@index([productId])
+}
+
+model OrderDispatch {
+  id                 String    @id @default(cuid())
+  salesOrderId       String
+  dispatchNumber     String    @unique
+  dispatchedDate     DateTime  @default(now())
+  deliveredDate      DateTime?
+  carrier            String?
+  trackingNumber     String?
+  quantityDispatched Decimal   @db.Decimal(14, 3)
+  status             String    @default("DISPATCHED")
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+
+  @@index([salesOrderId])
+  @@index([status])
+}
+
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  poNumber     String              @unique
+  supplierId   String
+  status       PurchaseOrderStatus @default(DRAFT)
+  orderDate    DateTime            @default(now())
+  expectedDate DateTime?
+  totalAmount  Decimal             @db.Decimal(14, 2)
+  notes        String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  supplier      Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  items         PurchaseOrderItem[]
+  goodsReceipts GoodsReceipt[]
+
+  @@index([supplierId])
+  @@index([status])
+  @@index([orderDate])
+}
+
+model PurchaseOrderItem {
+  id              String   @id @default(cuid())
+  purchaseOrderId String
+  rawMaterialId   String
+  orderedQuantity Decimal  @db.Decimal(14, 3)
+  unitCost        Decimal  @db.Decimal(14, 2)
+  lineTotal       Decimal  @db.Decimal(14, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  purchaseOrder     PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  rawMaterial       RawMaterial        @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  goodsReceiptItems GoodsReceiptItem[]
+
+  @@index([purchaseOrderId])
+  @@index([rawMaterialId])
+}
+
+model GoodsReceipt {
+  id              String   @id @default(cuid())
+  receiptNumber   String   @unique
+  purchaseOrderId String
+  locationId      String
+  receivedById    String?
+  receivedAt      DateTime @default(now())
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  purchaseOrder PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  location      InventoryLocation  @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  receivedBy    User?              @relation(fields: [receivedById], references: [id], onDelete: SetNull)
+  items         GoodsReceiptItem[]
+
+  @@index([purchaseOrderId])
+  @@index([locationId])
+  @@index([receivedAt])
+}
+
+model GoodsReceiptItem {
+  id                  String   @id @default(cuid())
+  goodsReceiptId      String
+  purchaseOrderItemId String
+  rawMaterialId       String
+  receivedQuantity    Decimal  @db.Decimal(14, 3)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  goodsReceipt      GoodsReceipt      @relation(fields: [goodsReceiptId], references: [id], onDelete: Restrict)
+  purchaseOrderItem PurchaseOrderItem @relation(fields: [purchaseOrderItemId], references: [id], onDelete: Restrict)
+  rawMaterial       RawMaterial       @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+
+  @@index([goodsReceiptId])
+  @@index([purchaseOrderItemId])
+  @@index([rawMaterialId])
+}
+
+// ============================================================================
+// C. Inventory (Authoritative Movement Ledger)
+// ============================================================================
+
+model InventoryMovement {
+  id            String                @id @default(cuid())
+  movementType  InventoryMovementType
+  itemType      InventoryItemType
+  rawMaterialId String?
+  productId     String?
+  locationId    String
+  quantityDelta Decimal               @db.Decimal(14, 3)
+  referenceType String?
+  referenceId   String?
+  notes         String?
+  recordedById  String?
+  occurredAt    DateTime              @default(now())
+  createdAt     DateTime              @default(now())
+
+  rawMaterial RawMaterial?      @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  product     Product?          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location    InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  recordedBy  User?             @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([itemType, rawMaterialId, locationId])
+  @@index([itemType, productId, locationId])
+  @@index([locationId, occurredAt])
+  @@index([referenceType, referenceId])
+}
+
+// ============================================================================
+// D. Production
+// ============================================================================
+
+model ProductionPlan {
+  id               String               @id @default(cuid())
+  planNumber       String               @unique
+  clusterId        String?
+  salesOrderId     String?
+  status           ProductionPlanStatus @default(DRAFT)
+  plannedStartDate DateTime?
+  plannedEndDate   DateTime?
+  notes            String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  cluster    ArtisanCluster?   @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  salesOrder SalesOrder?       @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+  batches    ProductionBatch[]
+
+  @@index([clusterId])
+  @@index([salesOrderId])
+  @@index([status])
+}
+
+model ProductionBatch {
+  id               String                @id @default(cuid())
+  batchNumber      String                @unique
+  productionPlanId String
+  productId        String
+  clusterId        String?
+  targetQuantity   Decimal               @db.Decimal(14, 3)
+  producedQuantity Decimal               @default(0) @db.Decimal(14, 3)
+  status           ProductionBatchStatus @default(PLANNED)
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  productionPlan     ProductionPlan      @relation(fields: [productionPlanId], references: [id], onDelete: Restrict)
+  product            Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  cluster            ArtisanCluster?     @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  workAssignments    WorkAssignment[]
+  workLogs           WorkLog[]
+  qualityInspections QualityInspection[]
+
+  @@index([productionPlanId])
+  @@index([productId])
+  @@index([clusterId])
+  @@index([status])
+}
+
+model WorkAssignment {
+  id                String               @id @default(cuid())
+  productionBatchId String
+  artisanId         String
+  assignedQuantity  Decimal              @db.Decimal(14, 3)
+  status            WorkAssignmentStatus @default(ASSIGNED)
+  assignedAt        DateTime             @default(now())
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  productionBatch ProductionBatch @relation(fields: [productionBatchId], references: [id], onDelete: Restrict)
+  artisan         Artisan         @relation(fields: [artisanId], references: [id], onDelete: Restrict)
+  workLogs        WorkLog[]
+
+  @@index([productionBatchId])
+  @@index([artisanId])
+  @@index([status])
+}
+
+model WorkLog {
+  id                String   @id @default(cuid())
+  workAssignmentId  String
+  artisanId         String
+  productionBatchId String
+  workDate          DateTime
+  quantityCompleted Decimal  @db.Decimal(14, 3)
+  hoursWorked       Decimal? @db.Decimal(8, 2)
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  workAssignment  WorkAssignment   @relation(fields: [workAssignmentId], references: [id], onDelete: Restrict)
+  artisan         Artisan          @relation(fields: [artisanId], references: [id], onDelete: Restrict)
+  productionBatch ProductionBatch  @relation(fields: [productionBatchId], references: [id], onDelete: Restrict)
+  earnings        ArtisanEarning[]
+
+  @@index([workAssignmentId])
+  @@index([artisanId, workDate])
+  @@index([productionBatchId])
+}
+
+// ============================================================================
+// E. Quality
+// ============================================================================
+
+model QualityInspection {
+  id                String         @id @default(cuid())
+  inspectionNumber  String         @unique
+  productionBatchId String
+  inspectorId       String?
+  outcome           QualityOutcome @default(PENDING)
+  inspectedQuantity Decimal        @db.Decimal(14, 3)
+  rejectedQuantity  Decimal        @default(0) @db.Decimal(14, 3)
+  inspectedAt       DateTime       @default(now())
+  notes             String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  productionBatch ProductionBatch @relation(fields: [productionBatchId], references: [id], onDelete: Restrict)
+  inspector       User?           @relation(fields: [inspectorId], references: [id], onDelete: SetNull)
+
+  @@index([productionBatchId])
+  @@index([outcome])
+}
+
+// ============================================================================
+// F. Artisan Work and Payments
+// ============================================================================
+
+model Artisan {
+  id          String   @id @default(cuid())
+  artisanCode String   @unique
+  fullName    String
+  clusterId   String
+  userId      String?  @unique
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  cluster           ArtisanCluster     @relation(fields: [clusterId], references: [id], onDelete: Restrict)
+  user              User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  workAssignments   WorkAssignment[]
+  workLogs          WorkLog[]
+  attendanceRecords AttendanceRecord[]
+  earnings          ArtisanEarning[]
+  payments          PaymentRecord[]
+
+  @@index([clusterId])
+}
+
+model AttendanceRecord {
+  id             String           @id @default(cuid())
+  artisanId      String
+  clusterId      String
+  attendanceDate DateTime         @db.Date
+  status         AttendanceStatus
+  notes          String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  artisan Artisan        @relation(fields: [artisanId], references: [id], onDelete: Restrict)
+  cluster ArtisanCluster @relation(fields: [clusterId], references: [id], onDelete: Restrict)
+
+  @@unique([artisanId, attendanceDate])
+  @@index([clusterId, attendanceDate])
+}
+
+model WorkRate {
+  id            String    @id @default(cuid())
+  clusterId     String?
+  productId     String?
+  rateBasis     RateBasis
+  rateAmount    Decimal   @db.Decimal(14, 4)
+  currency      String    @default("INR")
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  cluster  ArtisanCluster?  @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  product  Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  earnings ArtisanEarning[]
+
+  @@index([clusterId, productId, isActive])
+}
+
+model ArtisanEarning {
+  id                String        @id @default(cuid())
+  artisanId         String
+  workLogId         String?       @unique
+  workRateId        String?
+  appliedRateAmount Decimal       @db.Decimal(14, 4)
+  quantityOrUnits   Decimal       @db.Decimal(14, 3)
+  grossAmount       Decimal       @db.Decimal(14, 2)
+  currency          String        @default("INR")
+  status            EarningStatus @default(PENDING)
+  earnedDate        DateTime
+  paymentId         String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  artisan  Artisan        @relation(fields: [artisanId], references: [id], onDelete: Restrict)
+  workLog  WorkLog?       @relation(fields: [workLogId], references: [id], onDelete: SetNull)
+  workRate WorkRate?      @relation(fields: [workRateId], references: [id], onDelete: SetNull)
+  payment  PaymentRecord? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([artisanId, status])
+  @@index([workLogId])
+  @@index([paymentId])
+}
+
+model PaymentRecord {
+  id               String        @id @default(cuid())
+  paymentReference String        @unique
+  artisanId        String
+  totalAmount      Decimal       @db.Decimal(14, 2)
+  currency         String        @default("INR")
+  status           PaymentStatus @default(PENDING)
+  paidAt           DateTime?
+  recordedById     String?
+  notes            String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  artisan    Artisan          @relation(fields: [artisanId], references: [id], onDelete: Restrict)
+  recordedBy User?            @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  earnings   ArtisanEarning[]
+
+  @@index([artisanId, status])
+  @@index([paidAt])
+}
+
+// ============================================================================
+// G. Governance
+// ============================================================================
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  actorId    String?
+  entityType String
+  entityId   String
+  action     AuditAction
+  changes    Json?
+  occurredAt DateTime    @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([occurredAt])
+}
+
+// ============================================================================
+// H. Bill of Materials (BOM)
+// ============================================================================
+
+model BomItem {
+  id              String   @id @default(cuid())
+  productId       String
+  rawMaterialId   String
+  quantityPerUnit Decimal  @db.Decimal(14, 4)
+  wastagePercent  Decimal  @default(0) @db.Decimal(5, 2)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  product     Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  rawMaterial RawMaterial @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, rawMaterialId])
+  @@index([productId])
+  @@index([rawMaterialId])
+}
+
+// ============================================================================
+// I. Notifications
+// ============================================================================
+
+model Notification {
+  id         String   @id @default(cuid())
+  userId     String
+  kind       String
+  title      String
+  message    String
+  isRead     Boolean  @default(false)
+  entityType String?
+  entityId   String?
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+}
+
+model DocumentAttachment {
+  id           String   @id @default(cuid())
+  entityType   String
+  entityId     String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String   @unique
+  uploadedById String
+  isArchived   Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([isArchived])
+}
