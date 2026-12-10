@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ApiClientError, apiRequest, registerTokenProvider } from '../src/api/client.ts';
+import { getSuggestedPrompts, WELCOME_MESSAGE } from '../src/components/ai/suggestions.ts';
 
 void describe('Frontend API Client & Auth Lifecycle', () => {
   void it('ApiClientError preserves status and error code', () => {
@@ -118,6 +119,56 @@ void describe('Frontend API Client & Auth Lifecycle', () => {
       const res = await apiRequest<{ ok: boolean }>('/api/v1/dashboard/summary');
       assert.equal(refreshed, true);
       assert.deepEqual(res.data, { ok: true });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+void describe('Kottravai AI Chat Helpers & Role-Scoped Suggestions', () => {
+  void it('exposes the Kottravai AI welcome message', () => {
+    assert.ok(WELCOME_MESSAGE.includes("Hello! I'm Kottravai AI, your ERP operational assistant."));
+  });
+
+  void it('filters suggested prompts based on user permissions', () => {
+    const orderPrompts = getSuggestedPrompts((perm) => perm === 'orders:read');
+    assert.equal(orderPrompts.length, 1);
+    assert.ok(orderPrompts[0]?.prompt.toLowerCase().includes('orders'));
+
+    const nonePrompts = getSuggestedPrompts(() => false);
+    assert.equal(nonePrompts.length, 0);
+
+    const allPrompts = getSuggestedPrompts(() => true);
+    assert.equal(allPrompts.length, 7);
+  });
+
+  void it('handles AI chat API errors cleanly via ApiClientError', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'AI_READ_ONLY_VIOLATION',
+              message: 'The AI assistant is strictly read-only.',
+            },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    try {
+      await assert.rejects(
+        () =>
+          apiRequest('/api/v1/ai/chat', {
+            method: 'POST',
+            body: JSON.stringify({ message: 'Approve payment' }),
+          }),
+        (err: unknown) =>
+          err instanceof ApiClientError &&
+          err.status === 403 &&
+          err.code === 'AI_READ_ONLY_VIOLATION',
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

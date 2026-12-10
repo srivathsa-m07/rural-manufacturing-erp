@@ -1,31 +1,56 @@
 # Dependencies
 node_modules/
 .pnpm-store/
+.pnp.*
 
-# Build outputs
+# Build outputs & caches
 dist/
 build/
 .vite/
+.turbo/
+.eslintcache
 *.tsbuildinfo
 
-# Environment files
+# Environment files & local secrets (keep *.env.example templates tracked)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
 
-# Logs
+# Local database artifacts & uploaded document storage
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+storage/
+uploads/
+
+# Logs & temporary files
 logs/
 *.log
 npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 pnpm-debug.log*
+tmp/
+*.tmp
+*.bak
 
-# OS & Editor
+# OS, Editor & AI agent local state
 .DS_Store
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
 .idea/
+.gemini/
+.claude/
 
-# Test & coverage
+# Test, coverage & Playwright artifacts
 coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/

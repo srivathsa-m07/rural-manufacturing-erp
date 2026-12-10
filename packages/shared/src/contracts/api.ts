@@ -9,6 +9,10 @@ export const API_ROUTES = {
   authLogout: '/api/v1/auth/logout',
   authMe: '/api/v1/auth/me',
   aiQuery: '/api/v1/ai/query',
+  aiChat: '/api/v1/ai/chat',
+  aiConversations: '/api/v1/ai/conversations',
+  aiFeedback: '/api/v1/ai/feedback',
+  aiStatus: '/api/v1/ai/status',
 } as const;
 
 /**

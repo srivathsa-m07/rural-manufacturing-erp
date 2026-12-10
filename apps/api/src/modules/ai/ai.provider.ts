@@ -1,3 +1,7 @@
+import { env } from '../../config/env.js';
+import { GeminiLlmProvider } from './providers/gemini.provider.js';
+import { UnconfiguredLlmProvider, type LlmProvider } from './providers/llm-provider.js';
+
 export interface AiProviderInput {
   question: string;
   intent: string;
@@ -74,4 +78,43 @@ export class OpenAiCompatibleProvider implements AiProvider {
     }
     return content;
   }
+}
+
+export class LlmBackedAiProvider implements AiProvider {
+  public readonly isConfigured: boolean;
+  private readonly llm: LlmProvider;
+
+  constructor(llm: LlmProvider) {
+    this.llm = llm;
+    this.isConfigured = llm.isConfigured;
+  }
+
+  async generateAnswer(input: AiProviderInput): Promise<string> {
+    const out = await this.llm.generate({
+      systemInstruction:
+        'You are Kottravai AI, a strictly read-only Rural Manufacturing ERP assistant. Answer ONLY using the provided verified ERP records. Never invent numbers or suggest bypassing permissions.',
+      messages: [
+        {
+          role: 'user',
+          content: `Question: ${input.question}\n\nVerified ERP Context:\n${input.contextSummary}`,
+        },
+      ],
+      temperature: 0.1,
+    });
+    if (!out.text) {
+      throw new Error('LLM provider returned an empty response.');
+    }
+    return out.text;
+  }
+}
+
+export function createDefaultLlmProvider(): LlmProvider {
+  if (env.geminiApiKey) {
+    return new GeminiLlmProvider({
+      apiKey: env.geminiApiKey,
+      model: env.geminiModel,
+      timeoutMs: env.aiTimeoutMs,
+    });
+  }
+  return new UnconfiguredLlmProvider();
 }

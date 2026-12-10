@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
+import type { AiService } from './modules/ai/ai.service.js';
 import { createAiRouter } from './modules/ai/ai.routes.js';
 import { createArtisansRouter } from './modules/artisans/artisans.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
@@ -36,6 +37,7 @@ export interface CreateAppOptions {
   pingDatabase?: DatabasePing;
   authService?: AuthService;
   authRateLimit?: RateLimitOptions;
+  aiService?: AiService;
 }
 
 export function createApp(options: CreateAppOptions = {}): express.Express {
@@ -73,7 +75,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   app.use('/api/v1/quality', createQualityRouter());
   app.use('/api/v1/artisans', createArtisansRouter());
   app.use('/api/v1/dashboard', createDashboardRouter());
-  app.use('/api/v1/ai', createAiRouter());
+  app.use('/api/v1/ai', createAiRouter(options.aiService));
   app.use('/api/v1/org', createOrgRouter());
   app.use('/api/v1/bom', createBomRouter());
   app.use('/api/v1/search', createSearchRouter());

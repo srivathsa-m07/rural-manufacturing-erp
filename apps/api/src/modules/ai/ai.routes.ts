@@ -1,30 +1,50 @@
-import { Router, type NextFunction, type Response } from 'express';
-import { sendSuccess } from '../../lib/http.js';
-import { asRecord } from '../../lib/validation.js';
+import { Router } from 'express';
 import { requireAuth, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { createRateLimiter } from '../../middleware/rate-limit.js';
+import { createAiController } from './ai.controller.js';
 import { AiService } from './ai.service.js';
 
 export function createAiRouter(service: AiService = new AiService()): Router {
   const router = Router();
-  const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
+  const controller = createAiController(service);
+  const aiRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+    keyGenerator: (req) => {
+      const authReq = req as AuthenticatedRequest;
+      return authReq.authUser?.id ?? req.ip ?? 'unknown';
+    },
+  });
 
   router.use(requireAuth);
 
-  router.post(
-    '/query',
-    aiRateLimiter,
-    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-      try {
-        const body = asRecord(req.body);
-        const principal = req.authUser ?? { clusterId: null, permissions: [] };
-        const result = await service.query(body.question, principal);
-        sendSuccess(res, result, 200);
-      } catch (err: unknown) {
-        next(err);
-      }
-    },
-  );
+  router.get('/status', (req, res, next) => {
+    controller.status(req as AuthenticatedRequest, res, next);
+  });
+
+  router.post('/query', aiRateLimiter, (req, res, next) => {
+    void controller.query(req as AuthenticatedRequest, res, next);
+  });
+
+  router.post('/chat', aiRateLimiter, (req, res, next) => {
+    void controller.chat(req as AuthenticatedRequest, res, next);
+  });
+
+  router.get('/conversations', (req, res, next) => {
+    void controller.listConversations(req as AuthenticatedRequest, res, next);
+  });
+
+  router.get('/conversations/:id', (req, res, next) => {
+    void controller.getConversation(req as AuthenticatedRequest, res, next);
+  });
+
+  router.delete('/conversations/:id', (req, res, next) => {
+    void controller.deleteConversation(req as AuthenticatedRequest, res, next);
+  });
+
+  router.post('/feedback', aiRateLimiter, (req, res, next) => {
+    void controller.feedback(req as AuthenticatedRequest, res, next);
+  });
 
   return router;
 }

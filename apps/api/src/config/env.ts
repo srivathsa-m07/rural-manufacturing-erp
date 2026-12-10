@@ -48,9 +48,17 @@ export interface AppEnv {
   jwtAudience: string;
   accessTokenTtlSeconds: number;
   refreshTokenTtlDays: number;
+  geminiApiKey: string | undefined;
+  geminiModel: string;
+  aiTimeoutMs: number;
 }
 
 const nodeEnv = process.env.NODE_ENV ?? 'development';
+
+function parseOptionalNonEmpty(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : undefined;
+}
 
 export const env: AppEnv = {
   nodeEnv,
@@ -70,4 +78,7 @@ export const env: AppEnv = {
     7,
     'REFRESH_TOKEN_TTL_DAYS',
   ),
+  geminiApiKey: parseOptionalNonEmpty(process.env.GEMINI_API_KEY),
+  geminiModel: parseOptionalNonEmpty(process.env.GEMINI_MODEL) ?? 'gemini-2.5-flash',
+  aiTimeoutMs: parsePositiveInt(process.env.AI_TIMEOUT_MS, 20_000, 'AI_TIMEOUT_MS'),
 };

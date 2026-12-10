@@ -72,8 +72,27 @@ export function hasPermission(userPermissions: readonly string[], required: Perm
 }
 
 export interface ClusterScopedPrincipal {
+  userId?: string;
   clusterId: string | null;
   permissions: readonly string[];
+}
+
+export type ResolvedClusterScope =
+  { mode: 'ALL' } | { mode: 'CLUSTER'; clusterId: string } | { mode: 'DENIED' };
+
+/**
+ * Resolves a fail-closed cluster access scope.
+ * Only principals with `cluster:read_all` receive multi-cluster visibility.
+ * Principals without `cluster:read_all` and without an assigned `clusterId` fail closed (`DENIED`).
+ */
+export function resolveClusterScope(principal: ClusterScopedPrincipal): ResolvedClusterScope {
+  if (principal.permissions.includes(PERMISSIONS.CLUSTER_READ_ALL)) {
+    return { mode: 'ALL' };
+  }
+  if (principal.clusterId && principal.clusterId.trim().length > 0) {
+    return { mode: 'CLUSTER', clusterId: principal.clusterId };
+  }
+  return { mode: 'DENIED' };
 }
 
 /**
@@ -83,11 +102,12 @@ export function assertClusterAccess(
   principal: ClusterScopedPrincipal,
   targetClusterId: string,
 ): void {
-  if (principal.permissions.includes(PERMISSIONS.CLUSTER_READ_ALL)) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'ALL') {
     return;
   }
 
-  if (!principal.clusterId || principal.clusterId !== targetClusterId) {
+  if (scope.mode === 'DENIED' || scope.clusterId !== targetClusterId) {
     throw new ForbiddenError('Access denied for the requested artisan cluster.');
   }
 }

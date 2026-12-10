@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 export interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;
+  keyGenerator?: (req: Request) => string;
 }
 
 interface RateLimitBucket {
@@ -15,7 +16,7 @@ export function createRateLimiter(options: RateLimitOptions) {
   const buckets = new Map<string, RateLimitBucket>();
 
   return (req: Request, res: Response<ApiErrorResponse>, next: NextFunction): void => {
-    const key = req.ip ?? 'unknown';
+    const key = options.keyGenerator?.(req) ?? req.ip ?? 'unknown';
     const now = Date.now();
     const existing = buckets.get(key);
 
