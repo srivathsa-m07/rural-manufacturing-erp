@@ -12,6 +12,8 @@
     "test:db": "tsx --test tests/db-integration.e2e.ts",
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
+    "db:seed": "node prisma/seed.mjs",
+    "db:deploy-sync": "prisma db push --skip-generate && node prisma/seed.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {

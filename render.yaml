@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: kottravai-api
+    runtime: node
+    plan: free
+    buildCommand: pnpm install --frozen-lockfile && pnpm --filter @kottravai/shared build && pnpm --filter @kottravai/api db:generate && pnpm --filter @kottravai/api build
+    startCommand: pnpm --filter @kottravai/api db:deploy-sync && pnpm --filter @kottravai/api start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kottravai-db
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: http://localhost:5173
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: AI_TIMEOUT_MS
+        value: 20000
+      - key: INITIAL_ADMIN_EMAIL
+        value: admin@kottravai.com
+      - key: INITIAL_ADMIN_PASSWORD
+        sync: false
+
+databases:
+  - name: kottravai-db
+    databaseName: kottravai_erp
+    user: kottravai
+    plan: free
+    postgresMajorVersion: '16'

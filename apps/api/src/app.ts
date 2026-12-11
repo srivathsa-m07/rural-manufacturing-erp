@@ -1,7 +1,7 @@
 import { API_ROUTES } from '@kottravai/shared';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { env } from './config/env.js';
+import { env, parseCorsOrigins } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
@@ -44,6 +44,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
 
   app.disable('x-powered-by');
+  if (env.nodeEnv === 'production') {
+    app.set('trust proxy', 1);
+  }
   app.use(requestIdMiddleware);
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -51,7 +54,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });
-  app.use(cors({ origin: env.corsOrigin }));
+  const allowedOrigins = parseCorsOrigins(env.corsOrigin);
+  app.use(cors({ origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins }));
   app.use(express.json({ limit: '100kb' }));
 
   const healthRouter = createHealthRouter();

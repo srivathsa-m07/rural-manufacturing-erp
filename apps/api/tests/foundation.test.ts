@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.js';
+import { parseCorsOrigins } from '../src/config/env.js';
 import { BadRequestError, parsePagination } from '../src/lib/http.js';
 
 async function startTestServer(pingDatabase: () => Promise<boolean>) {
@@ -117,5 +118,16 @@ void describe('Core ERP Backend API Foundation', () => {
     assert.throws(() => parsePagination({ page: '0' }), BadRequestError);
     assert.throws(() => parsePagination({ pageSize: '101' }), BadRequestError);
     assert.throws(() => parsePagination({ page: 'abc' }), BadRequestError);
+  });
+
+  void it('parseCorsOrigins normalizes trailing slashes and supports multiple origins', () => {
+    assert.deepEqual(parseCorsOrigins('https://kottravai.vercel.app/'), [
+      'https://kottravai.vercel.app',
+    ]);
+    assert.deepEqual(parseCorsOrigins('https://app.vercel.app/, https://erp.example.com// '), [
+      'https://app.vercel.app',
+      'https://erp.example.com',
+    ]);
+    assert.deepEqual(parseCorsOrigins('   '), ['http://localhost:5173']);
   });
 });
