@@ -15,14 +15,14 @@ import { ConversationSidebar } from './ConversationSidebar.tsx';
 import { MessageList } from './MessageList.tsx';
 import { getSuggestedPrompts } from './suggestions.ts';
 
-export function AIChatPanel() {
+export function AIChatPanel({ initialPrompt }: { initialPrompt?: string | null } = {}) {
   const { hasPermission } = useAuth();
   const [status, setStatus] = useState<AiStatusResponse | null>(null);
   const [conversations, setConversations] = useState<AiConversationSummaryDto[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AiMessageDto[]>([]);
 
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(() => initialPrompt?.trim() ?? '');
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingThread, setLoadingThread] = useState(false);

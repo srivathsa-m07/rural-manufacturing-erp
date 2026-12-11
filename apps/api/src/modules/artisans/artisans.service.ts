@@ -7,7 +7,11 @@ import {
   type PaginationParams,
 } from '../../lib/http.js';
 import { prisma } from '../../lib/prisma.js';
-import { assertClusterAccess, type ClusterScopedPrincipal } from '../auth/permissions.js';
+import {
+  assertClusterAccess,
+  resolveClusterScope,
+  type ClusterScopedPrincipal,
+} from '../auth/permissions.js';
 
 export async function listArtisans(
   pagination: PaginationParams,
@@ -325,6 +329,187 @@ export async function createPaymentRecord(
       });
 
       return payment;
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
+}
+
+export async function listAttendanceRecords(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+  filters: { artisanId?: string },
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.AttendanceRecordWhereInput = {
+    ...(filters.artisanId ? { artisanId: filters.artisanId } : {}),
+    ...(scope.mode === 'CLUSTER' ? { clusterId: scope.clusterId } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.attendanceRecord.findMany({
+      where,
+      include: {
+        artisan: { select: { id: true, artisanCode: true, fullName: true } },
+        cluster: { select: { id: true, code: true, name: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: { attendanceDate: 'desc' },
+    }),
+    prisma.attendanceRecord.count({ where }),
+  ]);
+
+  return { items, total };
+}
+
+export async function listWorkRates(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.WorkRateWhereInput =
+    scope.mode === 'CLUSTER' ? { OR: [{ clusterId: scope.clusterId }, { clusterId: null }] } : {};
+
+  const [items, total] = await Promise.all([
+    prisma.workRate.findMany({
+      where,
+      include: {
+        cluster: { select: { id: true, code: true, name: true } },
+        product: { select: { id: true, sku: true, name: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: [{ isActive: 'desc' }, { effectiveFrom: 'desc' }],
+    }),
+    prisma.workRate.count({ where }),
+  ]);
+
+  return { items, total };
+}
+
+export async function listArtisanEarnings(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+  filters: { status?: EarningStatus; artisanId?: string },
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.ArtisanEarningWhereInput = {
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.artisanId ? { artisanId: filters.artisanId } : {}),
+    ...(scope.mode === 'CLUSTER' ? { artisan: { clusterId: scope.clusterId } } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.artisanEarning.findMany({
+      where,
+      include: {
+        artisan: {
+          select: {
+            id: true,
+            artisanCode: true,
+            fullName: true,
+            cluster: { select: { code: true, name: true } },
+          },
+        },
+        workRate: { select: { id: true, rateBasis: true, rateAmount: true } },
+        payment: { select: { id: true, paymentReference: true, status: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: { earnedDate: 'desc' },
+    }),
+    prisma.artisanEarning.count({ where }),
+  ]);
+
+  return { items, total };
+}
+
+export async function listPaymentRecords(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.PaymentRecordWhereInput = {
+    ...(scope.mode === 'CLUSTER' ? { artisan: { clusterId: scope.clusterId } } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.paymentRecord.findMany({
+      where,
+      include: {
+        artisan: {
+          select: {
+            id: true,
+            artisanCode: true,
+            fullName: true,
+            cluster: { select: { code: true, name: true } },
+          },
+        },
+        earnings: { select: { id: true, grossAmount: true, earnedDate: true, status: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.paymentRecord.count({ where }),
+  ]);
+
+  return { items, total };
+}
+
+export async function processPaymentRecord(
+  id: string,
+  principal: ClusterScopedPrincipal,
+  actorId: string,
+) {
+  return prisma.$transaction(
+    async (tx) => {
+      const existing = await tx.paymentRecord.findUnique({
+        where: { id },
+        include: { artisan: true },
+      });
+      if (!existing) {
+        throw new NotFoundError('Payment record not found.');
+      }
+      assertClusterAccess(principal, existing.artisan.clusterId);
+      if (existing.status !== 'PENDING') {
+        throw new ConflictError(
+          `Cannot process payment in status ${existing.status}.`,
+          'INVALID_STATUS_TRANSITION',
+        );
+      }
+
+      const updated = await tx.paymentRecord.update({
+        where: { id },
+        data: { status: 'PROCESSED', paidAt: new Date() },
+      });
+
+      await tx.artisanEarning.updateMany({
+        where: { paymentId: id, status: { not: 'CANCELLED' } },
+        data: { status: 'PAID' },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        entityType: 'PaymentRecord',
+        entityId: updated.id,
+        action: 'STATUS_CHANGE',
+        changes: { from: existing.status, to: 'PROCESSED' },
+      });
+
+      return updated;
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );

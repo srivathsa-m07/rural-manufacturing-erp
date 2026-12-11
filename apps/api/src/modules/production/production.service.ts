@@ -12,7 +12,11 @@ import {
   type PaginationParams,
 } from '../../lib/http.js';
 import { prisma } from '../../lib/prisma.js';
-import { assertClusterAccess, type ClusterScopedPrincipal } from '../auth/permissions.js';
+import {
+  assertClusterAccess,
+  resolveClusterScope,
+  type ClusterScopedPrincipal,
+} from '../auth/permissions.js';
 import { postInventoryMovementInTx } from '../inventory/inventory.service.js';
 
 export const ALLOWED_PLAN_TRANSITIONS: Readonly<
@@ -66,7 +70,11 @@ export async function listProductionPlans(
   const [items, total] = await Promise.all([
     prisma.productionPlan.findMany({
       where,
-      include: { batches: true, salesOrder: true, cluster: true },
+      include: {
+        batches: { include: { product: true, cluster: true }, orderBy: { createdAt: 'desc' } },
+        salesOrder: true,
+        cluster: true,
+      },
       skip: pagination.skip,
       take: pagination.take,
       orderBy: { createdAt: 'desc' },
@@ -352,4 +360,110 @@ export async function issueMaterialToBatch(
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
+}
+
+export async function transitionPlanStatus(
+  id: string,
+  nextStatus: ProductionPlanStatus,
+  principal: ClusterScopedPrincipal,
+  actorId: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.productionPlan.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundError('Production plan not found.');
+    }
+    if (existing.clusterId) {
+      assertClusterAccess(principal, existing.clusterId);
+    }
+    if (!ALLOWED_PLAN_TRANSITIONS[existing.status].includes(nextStatus)) {
+      throw new ConflictError(
+        `Cannot transition plan from ${existing.status} to ${nextStatus}.`,
+        'INVALID_STATUS_TRANSITION',
+      );
+    }
+    const updated = await tx.productionPlan.update({
+      where: { id },
+      data: { status: nextStatus },
+    });
+    await recordAuditLog(tx, {
+      actorId,
+      entityType: 'ProductionPlan',
+      entityId: updated.id,
+      action: 'STATUS_CHANGE',
+      changes: { from: existing.status, to: nextStatus },
+    });
+    return updated;
+  });
+}
+
+export async function listWorkAssignments(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+  filters: { productionBatchId?: string },
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.WorkAssignmentWhereInput = {
+    ...(filters.productionBatchId ? { productionBatchId: filters.productionBatchId } : {}),
+    ...(scope.mode === 'CLUSTER' ? { productionBatch: { clusterId: scope.clusterId } } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.workAssignment.findMany({
+      where,
+      include: {
+        artisan: { select: { id: true, artisanCode: true, fullName: true } },
+        productionBatch: {
+          select: {
+            id: true,
+            batchNumber: true,
+            product: { select: { sku: true, name: true } },
+            cluster: { select: { code: true, name: true } },
+          },
+        },
+        workLogs: { select: { id: true, quantityCompleted: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: { assignedAt: 'desc' },
+    }),
+    prisma.workAssignment.count({ where }),
+  ]);
+
+  return { items, total };
+}
+
+export async function listWorkLogs(
+  pagination: PaginationParams,
+  principal: ClusterScopedPrincipal,
+  filters: { productionBatchId?: string },
+) {
+  const scope = resolveClusterScope(principal);
+  if (scope.mode === 'DENIED') {
+    return { items: [], total: 0 };
+  }
+  const where: Prisma.WorkLogWhereInput = {
+    ...(filters.productionBatchId ? { productionBatchId: filters.productionBatchId } : {}),
+    ...(scope.mode === 'CLUSTER' ? { productionBatch: { clusterId: scope.clusterId } } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.workLog.findMany({
+      where,
+      include: {
+        artisan: { select: { id: true, artisanCode: true, fullName: true } },
+        productionBatch: { select: { id: true, batchNumber: true } },
+        workAssignment: { select: { id: true, assignedQuantity: true, status: true } },
+      },
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: { workDate: 'desc' },
+    }),
+    prisma.workLog.count({ where }),
+  ]);
+
+  return { items, total };
 }

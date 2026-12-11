@@ -205,6 +205,7 @@ export function createOrgRouter(): Router {
         const pagination = parsePagination(req.query);
         const [items, total] = await Promise.all([
           prisma.auditLog.findMany({
+            include: { actor: { select: { id: true, fullName: true, email: true } } },
             skip: pagination.skip,
             take: pagination.take,
             orderBy: { occurredAt: 'desc' },

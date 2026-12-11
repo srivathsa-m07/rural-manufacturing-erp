@@ -195,5 +195,118 @@ export function createArtisansRouter(): Router {
     },
   );
 
+  router.get(
+    '/attendance',
+    requirePermission(PERMISSIONS.ARTISANS_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const artisanId = optionalString(req.query.artisanId, 'artisanId');
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await artisansService.listAttendanceRecords(
+          pagination,
+          principal,
+          {
+            ...(artisanId ? { artisanId } : {}),
+          },
+        );
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/work-rates',
+    requirePermission(PERMISSIONS.ARTISANS_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await artisansService.listWorkRates(pagination, principal);
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/earnings',
+    requirePermission(PERMISSIONS.PAYMENTS_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const artisanId = optionalString(req.query.artisanId, 'artisanId');
+        const status =
+          req.query.status !== undefined
+            ? requireEnum(req.query.status, EARNING_STATUSES, 'status')
+            : undefined;
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await artisansService.listArtisanEarnings(pagination, principal, {
+          ...(artisanId ? { artisanId } : {}),
+          ...(status ? { status } : {}),
+        });
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/payments',
+    requirePermission(PERMISSIONS.PAYMENTS_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await artisansService.listPaymentRecords(pagination, principal);
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/payments/:id/process',
+    requirePermission(PERMISSIONS.PAYMENTS_WRITE),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const updated = await artisansService.processPaymentRecord(
+          requireParamId(req.params.id),
+          principal,
+          req.authUser?.id ?? '',
+        );
+        sendSuccess(res, updated, 200);
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
   return router;
 }

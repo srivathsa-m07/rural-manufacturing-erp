@@ -227,5 +227,76 @@ export function createProductionRouter(): Router {
     },
   );
 
+  router.patch(
+    '/plans/:id/status',
+    requirePermission(PERMISSIONS.PRODUCTION_WRITE),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = asRecord(req.body);
+        const status = requireEnum(body.status, PLAN_STATUSES, 'status');
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const updated = await productionService.transitionPlanStatus(
+          requireParamId(req.params.id),
+          status,
+          principal,
+          req.authUser?.id ?? '',
+        );
+        sendSuccess(res, updated, 200);
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/assignments',
+    requirePermission(PERMISSIONS.PRODUCTION_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const productionBatchId = optionalString(req.query.productionBatchId, 'productionBatchId');
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await productionService.listWorkAssignments(
+          pagination,
+          principal,
+          {
+            ...(productionBatchId ? { productionBatchId } : {}),
+          },
+        );
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/work-logs',
+    requirePermission(PERMISSIONS.PRODUCTION_READ),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const pagination = parsePagination(req.query);
+        const productionBatchId = optionalString(req.query.productionBatchId, 'productionBatchId');
+        const principal = req.authUser ?? { clusterId: null, permissions: [] };
+        const { items, total } = await productionService.listWorkLogs(pagination, principal, {
+          ...(productionBatchId ? { productionBatchId } : {}),
+        });
+        sendSuccess(res, items, 200, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+          total,
+          totalPages: Math.ceil(total / pagination.pageSize),
+        });
+      } catch (err: unknown) {
+        next(err);
+      }
+    },
+  );
+
   return router;
 }

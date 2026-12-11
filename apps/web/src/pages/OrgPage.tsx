@@ -4,6 +4,7 @@ import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
 import { DataTable } from '../components/ui/DataTable.tsx';
 import { StatusBadge } from '../components/ui/StatusBadge.tsx';
+import { downloadCsv } from '../components/ui/csvExport.ts';
 
 interface Cluster {
   id: string;
@@ -15,6 +16,7 @@ interface Cluster {
 
 interface RoleItem {
   id: string;
+  code?: string;
   name: string;
   description?: string | null;
 }
@@ -24,8 +26,8 @@ interface OrgUser {
   email: string;
   fullName: string;
   isActive: boolean;
-  role: { id: string; name: string };
-  cluster: { id: string; code: string; name: string } | null;
+  role: { code?: string; name: string };
+  cluster: { id?: string; code: string; name: string } | null;
 }
 
 interface AuditLogItem {
@@ -33,8 +35,11 @@ interface AuditLogItem {
   action: string;
   entityType: string;
   entityId: string;
-  createdAt: string;
-  user: { id: string; fullName: string; email: string } | null;
+  occurredAt?: string;
+  createdAt?: string;
+  changes?: Record<string, unknown> | null;
+  actor?: { id: string; fullName: string; email: string } | null;
+  user?: { id: string; fullName: string; email: string } | null;
 }
 
 type OrgTab = 'clusters' | 'users' | 'audit';
@@ -80,8 +85,9 @@ export function OrgPage() {
           if (!cancelled) {
             setUsers(usersRes.data);
             setRoles(rolesRes.data);
-            if (rolesRes.data[0] && !userRoleId) {
-              setUserRoleId(rolesRes.data[0].id);
+            const firstRole = rolesRes.data[0];
+            if (firstRole) {
+              setUserRoleId((prev) => prev || firstRole.id);
             }
             setAuditLogs(auditRes.data);
           }
@@ -100,7 +106,7 @@ export function OrgPage() {
     return () => {
       cancelled = true;
     };
-  }, [canManage, userRoleId]);
+  }, [canManage]);
 
   async function handleCreateCluster(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
@@ -126,7 +132,7 @@ export function OrgPage() {
     setError(null);
     setSuccess(null);
     try {
-      const res = await apiRequest<OrgUser>('/api/v1/org/users', {
+      await apiRequest('/api/v1/org/users', {
         method: 'POST',
         body: JSON.stringify({
           email: userEmail.trim(),
@@ -136,12 +142,13 @@ export function OrgPage() {
           ...(userClusterId ? { clusterId: userClusterId } : {}),
         }),
       });
-      setUsers((prev) => [...prev, res.data]);
+      const usersRes = await apiRequest<OrgUser[]>('/api/v1/org/users');
+      setUsers(usersRes.data);
       setUserEmail('');
       setUserFullName('');
       setUserPassword('');
       setUserClusterId('');
-      setSuccess('User created.');
+      setSuccess('User created and role permissions assigned.');
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to create user.');
     }
@@ -149,38 +156,72 @@ export function OrgPage() {
 
   return (
     <div>
+      <div className="page-header">
+        <div>
+          <h1>Clusters, Organizational Users & Audit Trail</h1>
+          <p>
+            Configure distributed Tamil Nadu craft hubs, provision least-privilege user accounts,
+            and inspect immutable system activity logs.
+          </p>
+        </div>
+        <div className="page-actions">
+          {tab === 'audit' && canManage && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                downloadCsv(
+                  'kottravai-audit-logs.csv',
+                  ['Timestamp', 'Action', 'Entity Type', 'Entity ID', 'Actor'],
+                  auditLogs.map((a) => [
+                    a.occurredAt ?? a.createdAt ?? '',
+                    a.action,
+                    a.entityType,
+                    a.entityId,
+                    a.actor?.email ?? a.user?.email ?? 'System',
+                  ]),
+                );
+              }}
+            >
+              Export Audit CSV
+            </button>
+          )}
+        </div>
+      </div>
+
       <AlertBanner kind="error" message={error} />
       <AlertBanner kind="success" message={success} />
 
-      <div className="tabs" style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
+      <div className="tabs">
         <button
           type="button"
-          className={tab === 'clusters' ? 'btn' : 'btn btn-secondary'}
+          className={tab === 'clusters' ? 'active' : ''}
           onClick={() => {
             setTab('clusters');
           }}
         >
-          Clusters
+          Clusters ({clusters.length})
         </button>
         {canManage && (
           <>
             <button
               type="button"
-              className={tab === 'users' ? 'btn' : 'btn btn-secondary'}
+              className={tab === 'users' ? 'active' : ''}
               onClick={() => {
                 setTab('users');
               }}
             >
-              Users
+              Users & Roles ({users.length})
             </button>
             <button
               type="button"
-              className={tab === 'audit' ? 'btn' : 'btn btn-secondary'}
+              className={tab === 'audit' ? 'active' : ''}
               onClick={() => {
                 setTab('audit');
               }}
             >
-              Audit Logs
+              Audit Logs ({auditLogs.length})
             </button>
           </>
         )}
@@ -201,6 +242,7 @@ export function OrgPage() {
                   Code *
                   <input
                     required
+                    placeholder="CL-ERD"
                     value={code}
                     onChange={(e) => {
                       setCode(e.target.value);
@@ -208,7 +250,7 @@ export function OrgPage() {
                   />
                 </label>
                 <label className="field">
-                  Name *
+                  Cluster Name *
                   <input
                     required
                     value={name}
@@ -220,6 +262,7 @@ export function OrgPage() {
                 <label className="field">
                   Region
                   <input
+                    placeholder="District, State"
                     value={region}
                     onChange={(e) => {
                       setRegion(e.target.value);
@@ -237,7 +280,7 @@ export function OrgPage() {
             <h2 style={{ marginTop: 0 }}>Artisan Clusters</h2>
             <DataTable
               columns={[
-                { key: 'code', header: 'Code', render: (r) => r.code },
+                { key: 'code', header: 'Code', render: (r) => <strong>{r.code}</strong> },
                 { key: 'name', header: 'Cluster Name', render: (r) => r.name },
                 { key: 'region', header: 'Region', render: (r) => r.region ?? '-' },
                 {
@@ -263,7 +306,7 @@ export function OrgPage() {
               void handleCreateUser(e);
             }}
           >
-            <h3 style={{ marginTop: 0 }}>Create User</h3>
+            <h3 style={{ marginTop: 0 }}>Provision Staff User Account</h3>
             <div className="form-grid">
               <label className="field">
                 Full Name *
@@ -287,7 +330,7 @@ export function OrgPage() {
                 />
               </label>
               <label className="field">
-                Password *
+                Initial Password (min 8 chars) *
                 <input
                   type="password"
                   required
@@ -299,7 +342,7 @@ export function OrgPage() {
                 />
               </label>
               <label className="field">
-                Role *
+                RBAC Role *
                 <select
                   required
                   value={userRoleId}
@@ -309,13 +352,13 @@ export function OrgPage() {
                 >
                   {roles.map((role) => (
                     <option key={role.id} value={role.id}>
-                      {role.name}
+                      {role.code ?? role.name}
                     </option>
                   ))}
                 </select>
               </label>
               <label className="field">
-                Cluster
+                Cluster Assignment
                 <select
                   value={userClusterId}
                   onChange={(e) => {
@@ -337,15 +380,19 @@ export function OrgPage() {
           </form>
 
           <div className="card">
-            <h2 style={{ marginTop: 0 }}>Users</h2>
+            <h2 style={{ marginTop: 0 }}>Organizational Users</h2>
             <DataTable
               columns={[
-                { key: 'fullName', header: 'Name', render: (u) => u.fullName },
+                { key: 'fullName', header: 'Name', render: (u) => <strong>{u.fullName}</strong> },
                 { key: 'email', header: 'Email', render: (u) => u.email },
-                { key: 'role', header: 'Role', render: (u) => u.role.name },
+                {
+                  key: 'role',
+                  header: 'Role',
+                  render: (u) => <StatusBadge status={u.role.code ?? u.role.name} />,
+                },
                 {
                   key: 'cluster',
-                  header: 'Cluster',
+                  header: 'Cluster Scope',
                   render: (u) => (u.cluster ? `${u.cluster.code} (${u.cluster.name})` : 'HQ / All'),
                 },
                 {
@@ -365,20 +412,35 @@ export function OrgPage() {
 
       {tab === 'audit' && canManage && (
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>Audit Logs</h2>
+          <h2 style={{ marginTop: 0 }}>Immutable Audit Trail</h2>
           <DataTable
             columns={[
               {
-                key: 'createdAt',
+                key: 'occurredAt',
                 header: 'Timestamp',
-                render: (a) => new Date(a.createdAt).toLocaleString(),
+                render: (a) => {
+                  const ts = a.occurredAt ?? a.createdAt;
+                  return ts ? new Date(ts).toLocaleString() : '-';
+                },
               },
-              { key: 'action', header: 'Action', render: (a) => a.action },
-              { key: 'entity', header: 'Entity', render: (a) => `${a.entityType} (${a.entityId})` },
+              { key: 'action', header: 'Action', render: (a) => <StatusBadge status={a.action} /> },
+              {
+                key: 'entity',
+                header: 'Entity',
+                render: (a) => `${a.entityType} (${a.entityId.slice(0, 12)})`,
+              },
+              {
+                key: 'details',
+                header: 'Details',
+                render: (a) => (a.changes ? JSON.stringify(a.changes) : '-'),
+              },
               {
                 key: 'user',
-                header: 'User',
-                render: (a) => (a.user ? `${a.user.fullName} (${a.user.email})` : 'System'),
+                header: 'Actor',
+                render: (a) => {
+                  const person = a.actor ?? a.user;
+                  return person ? `${person.fullName} (${person.email})` : 'System';
+                },
               },
             ]}
             rows={auditLogs}

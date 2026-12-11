@@ -6,6 +6,7 @@ import { ArtisansPaymentsPage } from './pages/ArtisansPaymentsPage.tsx';
 import { AssistantPage } from './pages/AssistantPage.tsx';
 import { BomPage } from './pages/BomPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
+import { LandingPage } from './pages/LandingPage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
 import { OrdersPage } from './pages/OrdersPage.tsx';
 import { OrgPage } from './pages/OrgPage.tsx';
@@ -15,23 +16,54 @@ import { QualityPage } from './pages/QualityPage.tsx';
 
 function AuthenticatedApp() {
   const { isAuthenticated } = useAuth();
+  const [authView, setAuthView] = useState<'landing' | 'login'>('landing');
   const [section, setSection] = useState<NavSection>('dashboard');
+  const [aiPromptDraft, setAiPromptDraft] = useState<string | null>(null);
 
   if (!isAuthenticated) {
-    return <LoginPage />;
+    if (authView === 'login') {
+      return (
+        <LoginPage
+          onBackToLanding={() => {
+            setAuthView('landing');
+          }}
+        />
+      );
+    }
+    return (
+      <LandingPage
+        onOpenSignIn={() => {
+          setAuthView('login');
+        }}
+      />
+    );
+  }
+
+  function handleNavigate(nextSection: NavSection): void {
+    if (nextSection !== 'assistant') {
+      setAiPromptDraft(null);
+    }
+    setSection(nextSection);
+  }
+
+  function handleAskAi(prompt: string): void {
+    setAiPromptDraft(prompt);
+    setSection('assistant');
   }
 
   return (
-    <AppShell activeSection={section} onNavigate={setSection}>
-      {section === 'dashboard' && <DashboardPage />}
-      {section === 'orders' && <OrdersPage />}
-      {section === 'procurement' && <ProcurementInventoryPage />}
+    <AppShell activeSection={section} onNavigate={handleNavigate}>
+      {section === 'dashboard' && (
+        <DashboardPage onNavigate={handleNavigate} onAskAi={handleAskAi} />
+      )}
+      {section === 'orders' && <OrdersPage onAskAi={handleAskAi} />}
+      {section === 'procurement' && <ProcurementInventoryPage onAskAi={handleAskAi} />}
       {section === 'production' && <ProductionPage />}
       {section === 'quality' && <QualityPage />}
       {section === 'artisans' && <ArtisansPaymentsPage />}
-      {section === 'bom' && <BomPage />}
+      {section === 'bom' && <BomPage onNavigate={handleNavigate} />}
       {section === 'org' && <OrgPage />}
-      {section === 'assistant' && <AssistantPage />}
+      {section === 'assistant' && <AssistantPage initialPrompt={aiPromptDraft} />}
     </AppShell>
   );
 }

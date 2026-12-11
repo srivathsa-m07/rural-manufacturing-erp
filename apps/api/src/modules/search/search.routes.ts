@@ -3,7 +3,7 @@ import { sendSuccess } from '../../lib/http.js';
 import { prisma } from '../../lib/prisma.js';
 import { requireString } from '../../lib/validation.js';
 import { requireAuth, type AuthenticatedRequest } from '../../middleware/auth.js';
-import { PERMISSIONS } from '../auth/permissions.js';
+import { PERMISSIONS, resolveClusterScope } from '../auth/permissions.js';
 
 export function createSearchRouter(): Router {
   const router = Router();
@@ -13,16 +13,28 @@ export function createSearchRouter(): Router {
     try {
       const q = requireString(req.query.q, 'q');
       const perms = req.authUser?.permissions ?? [];
+      const principal = req.authUser ?? { clusterId: null, permissions: perms };
+      const clusterScope = resolveClusterScope(principal);
       const results: Record<string, unknown[]> = {};
 
       if (perms.includes(PERMISSIONS.ORDERS_READ)) {
         results.customers = await prisma.customer.findMany({
-          where: { name: { contains: q, mode: 'insensitive' } },
+          where: {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { code: { contains: q, mode: 'insensitive' } },
+            ],
+          },
           select: { id: true, code: true, name: true },
           take: 5,
         });
         results.products = await prisma.product.findMany({
-          where: { name: { contains: q, mode: 'insensitive' } },
+          where: {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { sku: { contains: q, mode: 'insensitive' } },
+            ],
+          },
           select: { id: true, sku: true, name: true },
           take: 5,
         });
@@ -35,20 +47,54 @@ export function createSearchRouter(): Router {
 
       if (perms.includes(PERMISSIONS.PROCUREMENT_READ)) {
         results.suppliers = await prisma.supplier.findMany({
-          where: { name: { contains: q, mode: 'insensitive' } },
+          where: {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { code: { contains: q, mode: 'insensitive' } },
+            ],
+          },
           select: { id: true, code: true, name: true },
+          take: 5,
+        });
+        results.purchaseOrders = await prisma.purchaseOrder.findMany({
+          where: { poNumber: { contains: q, mode: 'insensitive' } },
+          select: { id: true, poNumber: true, status: true },
           take: 5,
         });
       }
 
-      if (perms.includes(PERMISSIONS.ARTISANS_READ)) {
-        const clusterScope = perms.includes(PERMISSIONS.CLUSTER_READ_ALL)
-          ? undefined
-          : (req.authUser?.clusterId ?? '__none__');
+      if (perms.includes(PERMISSIONS.INVENTORY_READ)) {
+        results.rawMaterials = await prisma.rawMaterial.findMany({
+          where: {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { sku: { contains: q, mode: 'insensitive' } },
+            ],
+          },
+          select: { id: true, sku: true, name: true },
+          take: 5,
+        });
+      }
+
+      if (perms.includes(PERMISSIONS.PRODUCTION_READ) && clusterScope.mode !== 'DENIED') {
+        results.productionBatches = await prisma.productionBatch.findMany({
+          where: {
+            batchNumber: { contains: q, mode: 'insensitive' },
+            ...(clusterScope.mode === 'CLUSTER' ? { clusterId: clusterScope.clusterId } : {}),
+          },
+          select: { id: true, batchNumber: true, status: true },
+          take: 5,
+        });
+      }
+
+      if (perms.includes(PERMISSIONS.ARTISANS_READ) && clusterScope.mode !== 'DENIED') {
         results.artisans = await prisma.artisan.findMany({
           where: {
-            fullName: { contains: q, mode: 'insensitive' },
-            ...(clusterScope ? { clusterId: clusterScope } : {}),
+            OR: [
+              { fullName: { contains: q, mode: 'insensitive' } },
+              { artisanCode: { contains: q, mode: 'insensitive' } },
+            ],
+            ...(clusterScope.mode === 'CLUSTER' ? { clusterId: clusterScope.clusterId } : {}),
           },
           select: { id: true, artisanCode: true, fullName: true },
           take: 5,

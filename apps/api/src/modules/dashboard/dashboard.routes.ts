@@ -17,5 +17,15 @@ export function createDashboardRouter(): Router {
     }
   });
 
+  router.get('/analytics', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const principal = req.authUser ?? { clusterId: null, permissions: [] };
+      const analytics = await dashboardService.getExecutiveAnalytics(principal);
+      sendSuccess(res, analytics, 200);
+    } catch (err: unknown) {
+      next(err);
+    }
+  });
+
   return router;
 }

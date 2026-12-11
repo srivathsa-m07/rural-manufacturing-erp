@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ApiClientError, apiRequest, registerTokenProvider } from '../src/api/client.ts';
 import { getSuggestedPrompts, WELCOME_MESSAGE } from '../src/components/ai/suggestions.ts';
+import { formatInr, suggestDocCode } from '../src/components/ui/csvExport.ts';
 
 void describe('Frontend API Client & Auth Lifecycle', () => {
   void it('ApiClientError preserves status and error code', () => {
@@ -172,5 +173,18 @@ void describe('Kottravai AI Chat Helpers & Role-Scoped Suggestions', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+void describe('Enterprise UI Formatting & Document Helpers', () => {
+  void it('formats INR amounts safely including nulls and strings', () => {
+    const out = formatInr('17000.50');
+    assert.ok(out.includes('17,000.5'));
+    assert.ok(formatInr(null).includes('0'));
+  });
+
+  void it('generates readable document code prefixes with current year', () => {
+    const code = suggestDocCode('SO');
+    assert.match(code, /^SO-\d{4}-\d{4}-\d{4}$/);
   });
 });

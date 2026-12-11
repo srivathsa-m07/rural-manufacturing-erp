@@ -1,5 +1,5 @@
 import { AIChatPanel } from '../components/ai/AIChatPanel.tsx';
 
-export function AIChatPage() {
-  return <AIChatPanel />;
+export function AIChatPage({ initialPrompt }: { initialPrompt?: string | null } = {}) {
+  return <AIChatPanel {...(initialPrompt ? { initialPrompt } : {})} />;
 }

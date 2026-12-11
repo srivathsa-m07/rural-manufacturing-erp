@@ -1,5 +1,5 @@
 import { AIChatPage } from './AIChatPage.tsx';
 
-export function AssistantPage() {
-  return <AIChatPage />;
+export function AssistantPage({ initialPrompt }: { initialPrompt?: string | null } = {}) {
+  return <AIChatPage {...(initialPrompt ? { initialPrompt } : {})} />;
 }

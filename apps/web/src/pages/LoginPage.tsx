@@ -3,7 +3,7 @@ import { ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
 
-export function LoginPage() {
+export function LoginPage({ onBackToLanding }: { onBackToLanding?: () => void }) {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -32,63 +32,102 @@ export function LoginPage() {
 
   return (
     <main className="login-shell">
-      <section className="login-card">
-        <h1 style={{ marginTop: 0 }}>Kottravai Rural ERP</h1>
-        <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-          Sign in with your assigned organisational account.
-        </p>
+      <section className="login-aside">
+        <div>
+          {onBackToLanding && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ marginBottom: '2rem' }}
+              onClick={onBackToLanding}
+            >
+              ← Back to Platform Overview
+            </button>
+          )}
+          <h1>Kottravai Rural Manufacturing ERP</h1>
+          <p style={{ color: '#e6d6ca', maxWidth: '46ch' }}>
+            Central command console for sales orders, BOM material planning, cluster manufacturing,
+            quality inspection, artisan payroll, and grounded AI analytics.
+          </p>
+          <ul>
+            <li>Role-based least-privilege access across 7 operational roles</li>
+            <li>Fail-closed cluster scoping for coordinators and field managers</li>
+            <li>Authoritative movement ledger preventing negative stock</li>
+            <li>Read-only Kottravai AI copilot with verified source references</li>
+          </ul>
+        </div>
+        <div style={{ fontSize: '0.82rem', color: '#cbb8ac' }}>
+          Kottravai Craft Supply Chain • Production Console
+        </div>
+      </section>
 
-        <AlertBanner kind="error" message={error} />
+      <section className="login-main">
+        <div className="login-card">
+          <div className="brand-mark" style={{ marginBottom: '1.25rem' }}>
+            <div className="brand-emblem" aria-hidden="true">
+              K
+            </div>
+            <div>
+              <strong style={{ display: 'block', fontSize: '1.1rem' }}>Workspace Sign In</strong>
+              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                Use your organizational ERP credentials
+              </span>
+            </div>
+          </div>
 
-        <form
-          onSubmit={(e) => {
-            void handleSubmit(e);
-          }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <label className="field">
-              Email
-              <input
-                type="email"
-                required
-                autoComplete="username"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                }}
-              />
-            </label>
+          <AlertBanner kind="error" message={error} />
 
-            <label className="field">
-              Password
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <form
+            onSubmit={(e) => {
+              void handleSubmit(e);
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <label className="field">
+                Work Email
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type="email"
                   required
-                  style={{ flex: 1 }}
-                  autoComplete="current-password"
-                  value={password}
+                  autoComplete="username"
+                  placeholder="name@kottravai.com"
+                  value={email}
                   onChange={(e) => {
-                    setPassword(e.target.value);
+                    setEmail(e.target.value);
                   }}
                 />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    setShowPassword((prev) => !prev);
-                  }}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-            </label>
+              </label>
 
-            <button type="submit" className="btn" disabled={submitting}>
-              {submitting ? 'Signing in...' : 'Sign in'}
-            </button>
-          </div>
-        </form>
+              <label className="field">
+                Password
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    style={{ flex: 1 }}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setShowPassword((prev) => !prev);
+                    }}
+                  >
+                    {showPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+              </label>
+
+              <button type="submit" className="btn" disabled={submitting}>
+                {submitting ? 'Signing in...' : 'Sign In to Workspace'}
+              </button>
+            </div>
+          </form>
+        </div>
       </section>
     </main>
   );
