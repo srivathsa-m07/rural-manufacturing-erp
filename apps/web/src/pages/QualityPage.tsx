@@ -1,112 +1,131 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
+import { downloadCsv, suggestDocCode } from '../components/ui/csvExport.ts';
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { DocumentAttachmentsPanel } from '../components/ui/DocumentAttachmentsPanel.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import {
+  IconAlertTriangle,
+  IconDownload,
+  IconEye,
+  IconPlus,
+  IconQuality,
+  IconSearch,
+} from '../components/ui/Icons.tsx';
 import { KpiCard } from '../components/ui/KpiCard.tsx';
 import { StatusBadge } from '../components/ui/StatusBadge.tsx';
-import { downloadCsv, suggestDocCode } from '../components/ui/csvExport.ts';
 
 interface QualityInspection {
   id: string;
   inspectionNumber: string;
+  productionBatchId: string;
   outcome: string;
   inspectedQuantity: string;
   rejectedQuantity: string;
   inspectedAt: string;
   notes: string | null;
-  productionBatch?: {
-    id: string;
-    batchNumber: string;
-    product?: { name: string };
-  };
-}
-
-interface PlanWithBatches {
-  id: string;
-  batches: Array<{
+  productionBatch: {
     id: string;
     batchNumber: string;
     status: string;
-    producedQuantity: string;
-    targetQuantity: string;
-    product?: { name: string };
+  };
+}
+
+interface ProductionPlanOpt {
+  batches: Array<{
+    id: string;
+    batchNumber: string;
+    product: { name: string };
   }>;
 }
+
+type QcDrawer = 'new-qc' | 'inspect-qc' | null;
 
 export function QualityPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('quality:write');
-  const canReadProduction = hasPermission('production:read');
 
   const [inspections, setInspections] = useState<QualityInspection[]>([]);
-  const [batches, setBatches] = useState<PlanWithBatches['batches']>([]);
-  const [outcomeFilter, setOutcomeFilter] = useState('');
+  const [batches, setBatches] = useState<Array<{ id: string; label: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const [inspectionNumber, setInspectionNumber] = useState(() => suggestDocCode('QI'));
+  const [drawer, setDrawer] = useState<QcDrawer>(null);
+  const [selectedQc, setSelectedQc] = useState<QualityInspection | null>(null);
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [outcomeFilter, setOutcomeFilter] = useState('ALL');
+
+  // New inspection form
+  const [inspectionNumber, setInspectionNumber] = useState(() => suggestDocCode('QC'));
   const [productionBatchId, setProductionBatchId] = useState('');
   const [outcome, setOutcome] = useState<'PENDING' | 'PASSED' | 'FAILED' | 'REWORK'>('PASSED');
-  const [inspectedQuantity, setInspectedQuantity] = useState('');
+  const [inspectedQuantity, setInspectedQuantity] = useState('50');
   const [rejectedQuantity, setRejectedQuantity] = useState('0');
   const [notes, setNotes] = useState('');
 
-  const [actionTarget, setActionTarget] = useState<QualityInspection | null>(null);
-  const [actionNote, setActionNote] = useState('');
+  // CAPA form inside inspect drawer
+  const [capaNote, setCapaNote] = useState('');
 
-  const fetchQualityBundle = useCallback(async () => {
-    const outcomeQuery = outcomeFilter ? `&outcome=${encodeURIComponent(outcomeFilter)}` : '';
-    const res = await apiRequest<QualityInspection[]>(
-      `/api/v1/quality/inspections?page=1&pageSize=50${outcomeQuery}`,
+  const fetchAll = useCallback(async () => {
+    const [qRes, pRes] = await Promise.all([
+      apiRequest<QualityInspection[]>('/api/v1/quality/inspections?pageSize=100'),
+      apiRequest<ProductionPlanOpt[]>('/api/v1/production/plans?pageSize=100').catch(() => ({
+        data: [] as ProductionPlanOpt[],
+      })),
+    ]);
+    const batchOpts = pRes.data.flatMap((plan) =>
+      plan.batches.map((b) => ({
+        id: b.id,
+        label: `${b.batchNumber} — ${b.product.name}`,
+      })),
     );
-    const plansRes = canReadProduction
-      ? await apiRequest<PlanWithBatches[]>('/api/v1/production/plans?page=1&pageSize=50')
-      : null;
-    return { res, plansRes };
-  }, [canReadProduction, outcomeFilter]);
+    return { inspections: qRes.data, batches: batchOpts };
+  }, []);
 
-  const applyQualityBundle = useCallback(
-    (bundle: Awaited<ReturnType<typeof fetchQualityBundle>>) => {
-      setInspections(bundle.res.data);
-      if (bundle.plansRes) {
-        const flatBatches = bundle.plansRes.data.flatMap((p) => p.batches);
-        setBatches(flatBatches);
-        const firstBatch = flatBatches[0];
-        if (firstBatch) {
-          setProductionBatchId((prev) => prev || firstBatch.id);
-        }
-      }
+  const applyBundle = useCallback(
+    (bundle: {
+      inspections: QualityInspection[];
+      batches: Array<{ id: string; label: string }>;
+    }) => {
+      setInspections(bundle.inspections);
+      setBatches(bundle.batches);
+      setProductionBatchId((prev) => prev || bundle.batches[0]?.id || '');
+      setSelectedQc((prev) =>
+        prev ? (bundle.inspections.find((i) => i.id === prev.id) ?? prev) : null,
+      );
     },
     [],
   );
 
-  const loadQualityData = useCallback(async () => {
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const bundle = await fetchQualityBundle();
-      applyQualityBundle(bundle);
+      applyBundle(await fetchAll());
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load inspections.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load QC inspections.');
     } finally {
       setLoading(false);
     }
-  }, [applyQualityBundle, fetchQualityBundle]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
     async function run(): Promise<void> {
       try {
-        const bundle = await fetchQualityBundle();
+        const bundle = await fetchAll();
         if (!cancelled) {
-          applyQualityBundle(bundle);
+          applyBundle(bundle);
           setError(null);
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setError(err instanceof ApiClientError ? err.message : 'Failed to load inspections.');
+          setError(err instanceof ApiClientError ? err.message : 'Failed to load QC inspections.');
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -116,161 +135,322 @@ export function QualityPage() {
     return () => {
       cancelled = true;
     };
-  }, [applyQualityBundle, fetchQualityBundle]);
+  }, [applyBundle, fetchAll]);
 
   async function handleCreateInspection(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/quality/inspections', {
         method: 'POST',
         body: JSON.stringify({
-          inspectionNumber: inspectionNumber.trim(),
+          inspectionNumber,
           productionBatchId,
           outcome,
           inspectedQuantity,
           rejectedQuantity,
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          notes: notes || undefined,
         }),
       });
-      setInspectionNumber(suggestDocCode('QI'));
-      setInspectedQuantity('');
-      setRejectedQuantity('0');
+      setInspectionNumber(suggestDocCode('QC'));
       setNotes('');
-      setSuccess('Quality inspection recorded.');
-      await loadQualityData();
+      setDrawer(null);
+      setFeedback('Quality inspection logged cleanly.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record inspection.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to log QC inspection.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  async function handleSaveCorrectiveAction(e: SyntheticEvent): Promise<void> {
+  async function handleRecordCapa(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    if (!actionTarget || !actionNote.trim()) return;
+    if (!selectedQc || !capaNote.trim()) return;
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
-      await apiRequest(`/api/v1/quality/${actionTarget.id}/corrective-action`, {
+      await apiRequest(`/api/v1/quality/${selectedQc.id}/corrective-action`, {
         method: 'PATCH',
-        body: JSON.stringify({ correctiveAction: actionNote.trim() }),
+        body: JSON.stringify({ correctiveAction: capaNote.trim() }),
       });
-      setActionTarget(null);
-      setActionNote('');
-      setSuccess('Corrective action logged.');
-      await loadQualityData();
+      setCapaNote('');
+      setFeedback(`Corrective action recorded on ${selectedQc.inspectionNumber}.`);
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to save corrective action.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to record CAPA action.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  const totalInspected = inspections.reduce((s, r) => s + Number(r.inspectedQuantity), 0);
-  const totalRejected = inspections.reduce((s, r) => s + Number(r.rejectedQuantity), 0);
-  const passYield =
+  const totalInspected = inspections.reduce((s, q) => s + Number(q.inspectedQuantity), 0);
+  const totalRejected = inspections.reduce((s, q) => s + Number(q.rejectedQuantity), 0);
+  const yieldPct =
     totalInspected > 0
-      ? (((totalInspected - totalRejected) / totalInspected) * 100).toFixed(1)
-      : '100.0';
-  const attentionCount = inspections.filter((i) => i.outcome !== 'PASSED').length;
+      ? Math.round(((totalInspected - totalRejected) / totalInspected) * 1000) / 10
+      : 100;
+  const openCapaCount = inspections.filter(
+    (q) => q.outcome === 'FAILED' || q.outcome === 'REWORK' || q.outcome === 'PENDING',
+  ).length;
+
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filtered = inspections.filter((q) => {
+    const matchesOutcome = outcomeFilter === 'ALL' || q.outcome === outcomeFilter;
+    const matchesSearch =
+      !normalizedSearch ||
+      q.inspectionNumber.toLowerCase().includes(normalizedSearch) ||
+      q.productionBatch.batchNumber.toLowerCase().includes(normalizedSearch) ||
+      (q.notes ?? '').toLowerCase().includes(normalizedSearch);
+    return matchesOutcome && matchesSearch;
+  });
+
+  const columns: Column<QualityInspection>[] = [
+    {
+      key: 'num',
+      header: 'Inspection # & Date',
+      render: (q) => (
+        <div>
+          <span className="cell-title mono">{q.inspectionNumber}</span>
+          <span className="cell-sub">{new Date(q.inspectedAt).toLocaleDateString()}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'batch',
+      header: 'Production Batch',
+      render: (q) => <strong className="mono">{q.productionBatch.batchNumber}</strong>,
+    },
+    {
+      key: 'qty',
+      header: 'Inspected / Rejected',
+      render: (q) => (
+        <div>
+          <span className="mono">
+            <strong>{q.inspectedQuantity}</strong> checked
+          </span>
+          <span
+            className="cell-sub mono"
+            style={{ color: Number(q.rejectedQuantity) > 0 ? 'var(--danger)' : undefined }}
+          >
+            {q.rejectedQuantity} rejected
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'outcome',
+      header: 'Verdict',
+      render: (q) => (
+        <StatusBadge status={q.outcome === 'REWORK' ? 'REWORK_REQUIRED' : q.outcome} />
+      ),
+    },
+    {
+      key: 'notes',
+      header: 'Notes & CAPA Trail',
+      render: (q) => (
+        <span className="muted" style={{ fontSize: '0.83rem' }}>
+          {q.notes
+            ? q.notes.length > 68
+              ? `${q.notes.slice(0, 68)}...`
+              : q.notes
+            : 'No defect remarks'}
+        </span>
+      ),
+    },
+    {
+      key: 'act',
+      header: 'Actions',
+      render: (q) => (
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => {
+            setSelectedQc(q);
+            setDrawer('inspect-qc');
+          }}
+        >
+          <IconEye size={13} /> CAPA / Docs
+        </button>
+      ),
+    },
+  ];
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-head">
         <div>
-          <h1>Quality Control & Defect Yield Tracking</h1>
-          <p>
-            Record batch-level QC sign-offs, monitor first-pass yield, and track corrective actions
-            without leaving the shop floor.
+          <span className="page-eyebrow">
+            <IconQuality size={12} /> Craft Quality Assurance
+          </span>
+          <h1>Quality Inspections &amp; CAPA</h1>
+          <p className="page-subtitle">
+            Monitor batch first-pass yield, record rework verdicts, and document corrective actions.
           </p>
         </div>
+
         <div className="page-actions">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={inspections.length === 0}
+            className="btn btn-secondary"
             onClick={() => {
               downloadCsv(
-                'kottravai-quality-inspections.csv',
-                ['Inspection #', 'Batch #', 'Outcome', 'Inspected', 'Rejected', 'Notes'],
-                inspections.map((i) => [
-                  i.inspectionNumber,
-                  i.productionBatch?.batchNumber ?? '',
-                  i.outcome,
-                  i.inspectedQuantity,
-                  i.rejectedQuantity,
-                  i.notes ?? '',
+                'kottravai-qc-inspections.csv',
+                ['Inspection #', 'Batch #', 'Outcome', 'Inspected Qty', 'Rejected Qty', 'Notes'],
+                filtered.map((q) => [
+                  q.inspectionNumber,
+                  q.productionBatch.batchNumber,
+                  q.outcome,
+                  q.inspectedQuantity,
+                  q.rejectedQuantity,
+                  q.notes ?? '',
                 ]),
               );
             }}
           >
-            Export QC CSV
+            <IconDownload size={15} /> Export QC CSV
           </button>
+          {canWrite && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setDrawer('new-qc');
+              }}
+            >
+              <IconPlus size={15} /> Log Inspection
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="grid-cards">
+      <AlertBanner kind="error" message={error} />
+      <AlertBanner kind="success" message={feedback} />
+
+      <div className="kpi-grid">
         <KpiCard
-          label="First-Pass Yield"
-          value={`${passYield}%`}
-          hint={`${String(totalInspected)} units inspected`}
-          tone={Number(passYield) >= 95 ? 'success' : 'warning'}
+          label="First-Pass Quality Yield"
+          tone="success"
+          icon={<IconQuality size={16} />}
+          value={`${String(yieldPct)}%`}
+          sub={`${String(totalInspected)} units inspected`}
         />
         <KpiCard
-          label="Rejected / Defective Units"
-          value={String(totalRejected)}
-          hint="Cumulative defects across inspections"
-          tone={totalRejected > 0 ? 'warning' : 'success'}
+          label="Total Rejected / Rework"
+          tone={totalRejected > 0 ? 'warning' : 'default'}
+          value={totalRejected}
+          sub="Units flagged across clusters"
         />
         <KpiCard
-          label="Open QC Attention"
-          value={String(attentionCount)}
-          hint="Pending, rework, or failed inspections"
-          tone={attentionCount > 0 ? 'danger' : 'success'}
+          label="Open CAPA / Pending Queue"
+          tone={openCapaCount > 0 ? 'warning' : 'success'}
+          icon={<IconAlertTriangle size={16} />}
+          value={openCapaCount}
+          sub="Pending, Rework, or Failed inspections"
         />
+        <KpiCard label="Total QC Audits" value={inspections.length} sub="Batch inspection logs" />
       </div>
 
-      <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
+      <section className="panel">
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter quality inspections"
+                placeholder="Search inspection #, batch #, or notes..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+            <select
+              className="filter-select"
+              aria-label="Filter inspection verdict"
+              value={outcomeFilter}
+              onChange={(e) => {
+                setOutcomeFilter(e.target.value);
+              }}
+            >
+              <option value="ALL">All Verdicts</option>
+              <option value="PASSED">Passed</option>
+              <option value="REWORK">Rework Required</option>
+              <option value="FAILED">Failed</option>
+              <option value="PENDING">Pending</option>
+            </select>
+          </div>
+          <span className="muted" style={{ fontSize: '0.82rem' }}>
+            {filtered.length} inspections shown
+          </span>
+        </div>
 
-      {canWrite && (
+        <DataTable
+          columns={columns}
+          rows={filtered}
+          rowKey={(q) => q.id}
+          loading={loading}
+          error={null}
+          emptyMessage="No quality inspections match your filters."
+        />
+      </section>
+
+      <Drawer
+        open={drawer === 'new-qc'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Log Quality Inspection"
+        subtitle="Record batch verdict and defect counts."
+        icon={<IconQuality size={18} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="qc-form"
+              className="btn"
+              disabled={submitting || !productionBatchId}
+            >
+              {submitting ? 'Saving...' : 'Record Inspection'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="qc-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateInspection(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Record Quality Inspection</h3>
           <div className="form-grid">
-            <label className="field">
-              Inspection # *
+            <div>
+              <label htmlFor="qc-num">Inspection Number</label>
               <input
+                id="qc-num"
+                className="mono"
                 required
                 value={inspectionNumber}
                 onChange={(e) => {
                   setInspectionNumber(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Production Batch *
+            </div>
+            <div>
+              <label htmlFor="qc-out">Inspection Verdict</label>
               <select
-                required
-                value={productionBatchId}
-                onChange={(e) => {
-                  setProductionBatchId(e.target.value);
-                }}
-              >
-                <option value="">Select batch...</option>
-                {batches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.batchNumber} {b.product ? `— ${b.product.name}` : ''} (Produced:{' '}
-                    {b.producedQuantity}/{b.targetQuantity})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Outcome *
-              <select
+                id="qc-out"
                 value={outcome}
                 onChange={(e) => {
                   setOutcome(e.target.value as 'PENDING' | 'PASSED' | 'FAILED' | 'REWORK');
@@ -281,165 +461,133 @@ export function QualityPage() {
                 <option value="FAILED">FAILED</option>
                 <option value="PENDING">PENDING</option>
               </select>
-            </label>
-            <label className="field">
-              Inspected Qty *
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="qc-batch">Production Batch</label>
+            <select
+              id="qc-batch"
+              required
+              value={productionBatchId}
+              onChange={(e) => {
+                setProductionBatchId(e.target.value);
+              }}
+            >
+              {batches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-grid">
+            <div>
+              <label htmlFor="qc-insp">Inspected Quantity</label>
               <input
+                id="qc-insp"
                 type="number"
-                min="0.001"
-                step="0.001"
+                step="1"
+                min="1"
                 required
                 value={inspectedQuantity}
                 onChange={(e) => {
                   setInspectedQuantity(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Rejected Qty
+            </div>
+            <div>
+              <label htmlFor="qc-rej">Rejected Quantity</label>
               <input
+                id="qc-rej"
                 type="number"
+                step="1"
                 min="0"
-                step="0.001"
+                required
                 value={rejectedQuantity}
                 onChange={(e) => {
                   setRejectedQuantity(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Inspection Notes
-              <input
-                placeholder="Observations or defect notes"
-                value={notes}
-                onChange={(e) => {
-                  setNotes(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn" disabled={!productionBatchId}>
-            Record Inspection
-          </button>
-        </form>
-      )}
 
-      {actionTarget && canWrite && (
-        <form
-          className="card"
-          style={{ background: 'var(--bg)' }}
-          onSubmit={(e) => {
-            void handleSaveCorrectiveAction(e);
-          }}
-        >
-          <div className="card-header-row">
-            <h3>Corrective Action for {actionTarget.inspectionNumber}</h3>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setActionTarget(null);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-          <label className="field" style={{ marginBottom: '0.75rem' }}>
-            Corrective Action Taken *
-            <input
-              required
-              placeholder="e.g., Re-braided basket rim & re-inspected lot"
-              value={actionNote}
+          <div>
+            <label htmlFor="qc-notes">Defect Findings &amp; Finish Notes</label>
+            <textarea
+              id="qc-notes"
+              rows={3}
+              value={notes}
               onChange={(e) => {
-                setActionNote(e.target.value);
+                setNotes(e.target.value);
               }}
+              placeholder="Natural oil coat consistency, edge sanding symmetry, moisture check..."
             />
-          </label>
-          <button type="submit" className="btn btn-sm">
-            Save Corrective Action
-          </button>
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      <div className="card">
-        <div className="card-header-row">
-          <h2>Quality Inspections</h2>
-          <label className="field" style={{ minWidth: '170px' }}>
-            Filter Outcome
-            <select
-              value={outcomeFilter}
-              onChange={(e) => {
-                setOutcomeFilter(e.target.value);
-              }}
-            >
-              <option value="">All Outcomes</option>
-              <option value="PENDING">PENDING</option>
-              <option value="PASSED">PASSED</option>
-              <option value="REWORK">REWORK</option>
-              <option value="FAILED">FAILED</option>
-            </select>
-          </label>
-        </div>
+      <Drawer
+        open={drawer === 'inspect-qc' && selectedQc !== null}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        size="lg"
+        title={selectedQc ? `Inspection ${selectedQc.inspectionNumber}` : 'Inspection Details'}
+        subtitle={selectedQc ? `Batch ${selectedQc.productionBatch.batchNumber}` : ''}
+      >
+        {selectedQc && (
+          <div className="form-stack">
+            <div className="panel" style={{ marginBottom: 0 }}>
+              <div
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+              >
+                <strong>Quality Remarks &amp; Corrective History</strong>
+                <StatusBadge
+                  status={selectedQc.outcome === 'REWORK' ? 'REWORK_REQUIRED' : selectedQc.outcome}
+                />
+              </div>
+              <p style={{ margin: '0.6rem 0 0', whiteSpace: 'pre-wrap', fontSize: '0.88rem' }}>
+                {selectedQc.notes ?? 'No remarks logged yet.'}
+              </p>
+            </div>
 
-        <DataTable
-          columns={[
-            {
-              key: 'num',
-              header: 'Inspection #',
-              render: (r) => <strong>{r.inspectionNumber}</strong>,
-            },
-            {
-              key: 'batch',
-              header: 'Batch #',
-              render: (r) => r.productionBatch?.batchNumber ?? '-',
-            },
-            {
-              key: 'outcome',
-              header: 'Outcome',
-              render: (r) => <StatusBadge status={r.outcome} />,
-            },
-            { key: 'insp', header: 'Inspected', render: (r) => r.inspectedQuantity },
-            { key: 'rej', header: 'Rejected', render: (r) => r.rejectedQuantity },
-            {
-              key: 'yield',
-              header: 'Pass %',
-              render: (r) => {
-                const i = Number(r.inspectedQuantity);
-                const rej = Number(r.rejectedQuantity);
-                return i > 0 ? `${(((i - rej) / i) * 100).toFixed(1)}%` : '-';
-              },
-            },
-            { key: 'notes', header: 'Notes', render: (r) => r.notes ?? '-' },
-            ...(canWrite
-              ? [
-                  {
-                    key: 'actions',
-                    header: 'Corrective Action',
-                    render: (r: QualityInspection) =>
-                      r.outcome !== 'PASSED' ? (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setActionTarget(r);
-                            setActionNote('');
-                          }}
-                        >
-                          Record Action
-                        </button>
-                      ) : (
-                        '-'
-                      ),
-                  },
-                ]
-              : []),
-          ]}
-          rows={inspections}
-          rowKey={(r) => r.id}
-          loading={loading}
-          error={null}
-        />
-      </div>
+            {canWrite && (
+              <form
+                className="panel form-stack"
+                style={{ marginBottom: 0 }}
+                onSubmit={(e) => {
+                  void handleRecordCapa(e);
+                }}
+              >
+                <div>
+                  <label htmlFor="capa-input">Log Corrective &amp; Preventive Action (CAPA)</label>
+                  <textarea
+                    id="capa-input"
+                    rows={2}
+                    required
+                    value={capaNote}
+                    onChange={(e) => {
+                      setCapaNote(e.target.value);
+                    }}
+                    placeholder="e.g., Re-cured coconut shells for 48 hrs and buff-polished Batch B edges..."
+                  />
+                </div>
+                <button type="submit" className="btn" disabled={submitting}>
+                  {submitting ? 'Saving CAPA...' : 'Append Corrective Action'}
+                </button>
+              </form>
+            )}
+
+            <DocumentAttachmentsPanel
+              entityType="QualityInspection"
+              entityId={selectedQc.id}
+              canWrite={canWrite}
+            />
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

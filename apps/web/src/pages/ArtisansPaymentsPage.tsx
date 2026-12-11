@@ -1,218 +1,235 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
+import { downloadCsv, formatInr, suggestDocCode } from '../components/ui/csvExport.ts';
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import {
+  IconArtisans,
+  IconCheck,
+  IconDownload,
+  IconPlus,
+  IconPrinter,
+  IconSearch,
+} from '../components/ui/Icons.tsx';
 import { KpiCard } from '../components/ui/KpiCard.tsx';
 import { StatusBadge } from '../components/ui/StatusBadge.tsx';
-import { downloadCsv, formatInr, suggestDocCode } from '../components/ui/csvExport.ts';
-
-interface ClusterOption {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface ProductOption {
-  id: string;
-  sku: string;
-  name: string;
-}
 
 interface Artisan {
   id: string;
   artisanCode: string;
   fullName: string;
   isActive: boolean;
-  clusterId: string;
-  cluster?: { code: string; name: string };
+  cluster: { id: string; code: string; name: string };
 }
 
-interface AttendanceRow {
+interface AttendanceRecord {
   id: string;
   attendanceDate: string;
   status: string;
   notes: string | null;
-  artisan: { id: string; artisanCode: string; fullName: string };
-  cluster: { id: string; code: string; name: string };
+  artisan: { artisanCode: string; fullName: string };
+  cluster: { code: string; name: string };
 }
 
-interface WorkRateRow {
+interface WorkRate {
   id: string;
   rateBasis: string;
   rateAmount: string;
-  currency: string;
   effectiveFrom: string;
   isActive: boolean;
-  cluster: { id: string; code: string; name: string } | null;
-  product: { id: string; sku: string; name: string } | null;
+  cluster?: { code: string; name: string } | null;
+  product?: { sku: string; name: string } | null;
 }
 
-interface WorkLogOption {
-  id: string;
-  workDate: string;
-  quantityCompleted: string;
-  artisan: { id: string; fullName: string };
-  productionBatch: { batchNumber: string };
-}
-
-interface EarningRow {
+interface ArtisanEarning {
   id: string;
   artisanId: string;
-  appliedRateAmount: string;
   quantityOrUnits: string;
   grossAmount: string;
-  currency: string;
-  status: string;
   earnedDate: string;
-  paymentId: string | null;
-  artisan: { id: string; artisanCode: string; fullName: string };
-  workRate: { id: string; rateBasis: string; rateAmount: string } | null;
-  payment: { id: string; paymentReference: string; status: string } | null;
+  status: string;
+  artisan: {
+    id: string;
+    artisanCode: string;
+    fullName: string;
+    cluster: { code: string; name: string };
+  };
+  workRate: { rateBasis: string; rateAmount: string };
+  payment?: { paymentReference: string; status: string } | null;
 }
 
-interface PaymentRow {
+interface PaymentRecord {
   id: string;
   paymentReference: string;
   totalAmount: string;
-  currency: string;
   status: string;
   paidAt: string | null;
   notes: string | null;
-  artisan: { id: string; artisanCode: string; fullName: string };
-  earnings: Array<{ id: string; grossAmount: string }>;
+  artisan: {
+    id: string;
+    artisanCode: string;
+    fullName: string;
+    cluster: { code: string; name: string };
+  };
+  earnings: Array<{ id: string; grossAmount: string; earnedDate: string }>;
 }
 
-type ArtisanTab = 'artisans' | 'attendance' | 'rates' | 'earnings';
+interface ClusterOpt {
+  id: string;
+  code: string;
+  name: string;
+}
+
+interface ProductOpt {
+  id: string;
+  sku: string;
+  name: string;
+}
+
+type PayrollTab = 'artisans' | 'attendance' | 'rates' | 'earnings' | 'payments';
+type PayrollDrawer =
+  | 'new-artisan'
+  | 'new-attendance'
+  | 'new-rate'
+  | 'new-earning'
+  | 'settle-payment'
+  | 'print-slip'
+  | null;
 
 export function ArtisansPaymentsPage() {
   const { hasPermission } = useAuth();
-  const canWriteArtisans = hasPermission('artisans:write');
-  const canReadPayments = hasPermission('payments:read');
-  const canWritePayments = hasPermission('payments:write');
-  const canReadOrders = hasPermission('orders:read');
-  const canReadProduction = hasPermission('production:read');
+  const canWriteArt = hasPermission('artisans:write');
+  const canReadPay = hasPermission('payments:read');
+  const canWritePay = hasPermission('payments:write');
 
-  const [tab, setTab] = useState<ArtisanTab>('artisans');
+  const [tab, setTab] = useState<PayrollTab>('artisans');
+  const [drawer, setDrawer] = useState<PayrollDrawer>(null);
+  const [slipPayment, setSlipPayment] = useState<PaymentRecord | null>(null);
+
   const [artisans, setArtisans] = useState<Artisan[]>([]);
-  const [clusters, setClusters] = useState<ClusterOption[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
-  const [workRates, setWorkRates] = useState<WorkRateRow[]>([]);
-  const [workLogs, setWorkLogs] = useState<WorkLogOption[]>([]);
-  const [earnings, setEarnings] = useState<EarningRow[]>([]);
-  const [payments, setPayments] = useState<PaymentRow[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [workRates, setWorkRates] = useState<WorkRate[]>([]);
+  const [earnings, setEarnings] = useState<ArtisanEarning[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [clusters, setClusters] = useState<ClusterOpt[]>([]);
+  const [products, setProducts] = useState<ProductOpt[]>([]);
 
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const [artisanCode, setArtisanCode] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [clusterId, setClusterId] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Form states inside drawers
+  const [artCode, setArtCode] = useState(() => suggestDocCode('ART'));
+  const [artName, setArtName] = useState('');
+  const [artClusterId, setArtClusterId] = useState('');
 
   const [attArtisanId, setAttArtisanId] = useState('');
   const [attDate, setAttDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [attStatus, setAttStatus] = useState<'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'LEAVE'>(
+  const [attStatus, setAttStatus] = useState<'PRESENT' | 'HALF_DAY' | 'ABSENT' | 'LEAVE'>(
     'PRESENT',
   );
-  const [attNotes, setAttNotes] = useState('');
 
+  const [rateBasis, setRateBasis] = useState<'PER_UNIT' | 'PER_HOUR' | 'PER_DAY'>('PER_UNIT');
+  const [rateAmount, setRateAmount] = useState('45');
   const [rateClusterId, setRateClusterId] = useState('');
   const [rateProductId, setRateProductId] = useState('');
-  const [rateBasis, setRateBasis] = useState<'PER_UNIT' | 'PER_HOUR' | 'PER_DAY'>('PER_UNIT');
-  const [rateAmount, setRateAmount] = useState('');
-  const [rateEffectiveFrom, setRateEffectiveFrom] = useState(() =>
-    new Date().toISOString().slice(0, 10),
-  );
+  const [rateFrom, setRateFrom] = useState(() => new Date().toISOString().slice(0, 10));
 
   const [earnArtisanId, setEarnArtisanId] = useState('');
   const [earnRateId, setEarnRateId] = useState('');
-  const [earnWorkLogId, setEarnWorkLogId] = useState('');
-  const [earnUnits, setEarnUnits] = useState('');
+  const [earnQty, setEarnQty] = useState('15');
   const [earnDate, setEarnDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  const [payReference, setPayReference] = useState(() => suggestDocCode('PAY'));
+  const [payRef, setPayRef] = useState(() => suggestDocCode('PAY'));
   const [payArtisanId, setPayArtisanId] = useState('');
   const [selectedEarningIds, setSelectedEarningIds] = useState<string[]>([]);
   const [payNotes, setPayNotes] = useState('');
 
-  const fetchArtisanBundle = useCallback(async () => {
-    const [artRes, clRes, attRes, rateRes] = await Promise.all([
-      apiRequest<Artisan[]>('/api/v1/artisans?page=1&pageSize=100'),
-      apiRequest<ClusterOption[]>('/api/v1/org/clusters'),
-      apiRequest<AttendanceRow[]>('/api/v1/artisans/attendance?page=1&pageSize=50'),
-      apiRequest<WorkRateRow[]>('/api/v1/artisans/work-rates?page=1&pageSize=50'),
+  const fetchAll = useCallback(async () => {
+    const [aRes, attRes, wrRes, cRes, pRes, earnRes, payRes] = await Promise.all([
+      apiRequest<Artisan[]>('/api/v1/artisans?pageSize=100'),
+      apiRequest<AttendanceRecord[]>('/api/v1/artisans/attendance?pageSize=100'),
+      apiRequest<WorkRate[]>('/api/v1/artisans/work-rates?pageSize=100'),
+      apiRequest<ClusterOpt[]>('/api/v1/org/clusters'),
+      apiRequest<ProductOpt[]>('/api/v1/products?pageSize=100').catch(() => ({
+        data: [] as ProductOpt[],
+      })),
+      canReadPay
+        ? apiRequest<ArtisanEarning[]>('/api/v1/artisans/earnings?pageSize=100')
+        : Promise.resolve({ data: [] as ArtisanEarning[] }),
+      canReadPay
+        ? apiRequest<PaymentRecord[]>('/api/v1/artisans/payments?pageSize=100')
+        : Promise.resolve({ data: [] as PaymentRecord[] }),
     ]);
-    const prodRes = canReadOrders
-      ? await apiRequest<ProductOption[]>('/api/v1/products?page=1&pageSize=100')
-      : null;
-    const logRes = canReadProduction
-      ? await apiRequest<WorkLogOption[]>('/api/v1/production/work-logs?page=1&pageSize=50')
-      : null;
-    const payPair = canReadPayments
-      ? await Promise.all([
-          apiRequest<EarningRow[]>('/api/v1/artisans/earnings?page=1&pageSize=100'),
-          apiRequest<PaymentRow[]>('/api/v1/artisans/payments?page=1&pageSize=50'),
-        ])
-      : null;
-    return { artRes, clRes, attRes, rateRes, prodRes, logRes, payPair };
-  }, [canReadOrders, canReadPayments, canReadProduction]);
 
-  const applyArtisanBundle = useCallback(
-    (bundle: Awaited<ReturnType<typeof fetchArtisanBundle>>) => {
-      setArtisans(bundle.artRes.data);
-      setClusters(bundle.clRes.data);
-      setAttendance(bundle.attRes.data);
-      setWorkRates(bundle.rateRes.data);
+    return {
+      artisans: aRes.data,
+      attendance: attRes.data,
+      workRates: wrRes.data,
+      clusters: cRes.data,
+      products: pRes.data,
+      earnings: earnRes.data,
+      payments: payRes.data,
+    };
+  }, [canReadPay]);
 
-      const firstCluster = bundle.clRes.data[0];
-      if (firstCluster) setClusterId((prev) => prev || firstCluster.id);
-      const firstArtisan = bundle.artRes.data[0];
-      if (firstArtisan) {
-        setAttArtisanId((prev) => prev || firstArtisan.id);
-        setEarnArtisanId((prev) => prev || firstArtisan.id);
-        setPayArtisanId((prev) => prev || firstArtisan.id);
-      }
-      const firstRate = bundle.rateRes.data[0];
-      if (firstRate) setEarnRateId((prev) => prev || firstRate.id);
+  const applyBundle = useCallback(
+    (bundle: {
+      artisans: Artisan[];
+      attendance: AttendanceRecord[];
+      workRates: WorkRate[];
+      clusters: ClusterOpt[];
+      products: ProductOpt[];
+      earnings: ArtisanEarning[];
+      payments: PaymentRecord[];
+    }) => {
+      setArtisans(bundle.artisans);
+      setAttendance(bundle.attendance);
+      setWorkRates(bundle.workRates);
+      setClusters(bundle.clusters);
+      setProducts(bundle.products);
+      setEarnings(bundle.earnings);
+      setPayments(bundle.payments);
 
-      if (bundle.prodRes) setProducts(bundle.prodRes.data);
-      if (bundle.logRes) setWorkLogs(bundle.logRes.data);
-      if (bundle.payPair) {
-        setEarnings(bundle.payPair[0].data);
-        setPayments(bundle.payPair[1].data);
-      }
+      setArtClusterId((prev) => prev || bundle.clusters[0]?.id || '');
+      setRateClusterId((prev) => prev || bundle.clusters[0]?.id || '');
+      setAttArtisanId((prev) => prev || bundle.artisans[0]?.id || '');
+      setEarnArtisanId((prev) => prev || bundle.artisans[0]?.id || '');
+      setPayArtisanId((prev) => prev || bundle.artisans[0]?.id || '');
+      setEarnRateId((prev) => prev || bundle.workRates[0]?.id || '');
     },
     [],
   );
 
-  const loadAll = useCallback(async () => {
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const bundle = await fetchArtisanBundle();
-      applyArtisanBundle(bundle);
+      applyBundle(await fetchAll());
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load artisan data.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load artisan records.');
     } finally {
       setLoading(false);
     }
-  }, [applyArtisanBundle, fetchArtisanBundle]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
     async function run(): Promise<void> {
       try {
-        const bundle = await fetchArtisanBundle();
+        const bundle = await fetchAll();
         if (!cancelled) {
-          applyArtisanBundle(bundle);
+          applyBundle(bundle);
           setError(null);
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setError(err instanceof ApiClientError ? err.message : 'Failed to load artisan data.');
+          setError(err instanceof ApiClientError ? err.message : 'Failed to load artisan records.');
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -222,26 +239,26 @@ export function ArtisansPaymentsPage() {
     return () => {
       cancelled = true;
     };
-  }, [applyArtisanBundle, fetchArtisanBundle]);
+  }, [applyBundle, fetchAll]);
 
   async function handleCreateArtisan(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
     setSubmitting(true);
+    setError(null);
     try {
       await apiRequest('/api/v1/artisans', {
         method: 'POST',
         body: JSON.stringify({
-          artisanCode: artisanCode.trim(),
-          fullName: fullName.trim(),
-          clusterId,
+          artisanCode: artCode,
+          fullName: artName,
+          clusterId: artClusterId,
         }),
       });
-      setArtisanCode('');
-      setFullName('');
-      setSuccess('Artisan registered.');
-      await loadAll();
+      setArtCode(suggestDocCode('ART'));
+      setArtName('');
+      setDrawer(null);
+      setFeedback('Craftsperson registered cleanly.');
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to register artisan.');
     } finally {
@@ -251,9 +268,8 @@ export function ArtisansPaymentsPage() {
 
   async function handleRecordAttendance(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
     setSubmitting(true);
+    setError(null);
     try {
       await apiRequest('/api/v1/artisans/attendance', {
         method: 'POST',
@@ -261,14 +277,13 @@ export function ArtisansPaymentsPage() {
           artisanId: attArtisanId,
           attendanceDate: attDate,
           status: attStatus,
-          ...(attNotes.trim() ? { notes: attNotes.trim() } : {}),
         }),
       });
-      setAttNotes('');
-      setSuccess('Attendance recorded.');
-      await loadAll();
+      setDrawer(null);
+      setFeedback('Attendance recorded cleanly.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record attendance.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to mark attendance.');
     } finally {
       setSubmitting(false);
     }
@@ -276,23 +291,22 @@ export function ArtisansPaymentsPage() {
 
   async function handleCreateWorkRate(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
     setSubmitting(true);
+    setError(null);
     try {
       await apiRequest('/api/v1/artisans/work-rates', {
         method: 'POST',
         body: JSON.stringify({
-          ...(rateClusterId ? { clusterId: rateClusterId } : {}),
-          ...(rateProductId ? { productId: rateProductId } : {}),
+          clusterId: rateClusterId || undefined,
+          productId: rateProductId || undefined,
           rateBasis,
           rateAmount,
-          effectiveFrom: rateEffectiveFrom,
+          effectiveFrom: rateFrom,
         }),
       });
-      setRateAmount('');
-      setSuccess('Work rate created.');
-      await loadAll();
+      setDrawer(null);
+      setFeedback('Piece-rate compensation rule published.');
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to create work rate.');
     } finally {
@@ -302,26 +316,23 @@ export function ArtisansPaymentsPage() {
 
   async function handleCreateEarning(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
     setSubmitting(true);
+    setError(null);
     try {
       await apiRequest('/api/v1/artisans/earnings', {
         method: 'POST',
         body: JSON.stringify({
           artisanId: earnArtisanId,
-          ...(earnWorkLogId ? { workLogId: earnWorkLogId } : {}),
           workRateId: earnRateId,
-          quantityOrUnits: earnUnits,
+          quantityOrUnits: earnQty,
           earnedDate: earnDate,
         }),
       });
-      setEarnUnits('');
-      setEarnWorkLogId('');
-      setSuccess('Artisan earning calculated and recorded.');
-      await loadAll();
+      setDrawer(null);
+      setFeedback('Artisan earning entry accrued.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record earning.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create earning.');
     } finally {
       setSubmitting(false);
     }
@@ -329,14 +340,13 @@ export function ArtisansPaymentsPage() {
 
   async function handleApproveEarning(id: string): Promise<void> {
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest(`/api/v1/artisans/earnings/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'APPROVED' }),
       });
-      setSuccess('Earning approved for payout.');
-      await loadAll();
+      setFeedback('Artisan earning approved for disbursement.');
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to approve earning.');
     }
@@ -344,266 +354,589 @@ export function ArtisansPaymentsPage() {
 
   async function handleCreatePayment(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
+    if (selectedEarningIds.length === 0) {
+      setError('Select at least one approved or pending earning to settle.');
+      return;
+    }
     setSubmitting(true);
+    setError(null);
     try {
       await apiRequest('/api/v1/artisans/payments', {
         method: 'POST',
         body: JSON.stringify({
-          paymentReference: payReference.trim(),
+          paymentReference: payRef,
           artisanId: payArtisanId,
           earningIds: selectedEarningIds,
-          ...(payNotes.trim() ? { notes: payNotes.trim() } : {}),
+          notes: payNotes || undefined,
         }),
       });
-      setPayReference(suggestDocCode('PAY'));
+      setPayRef(suggestDocCode('PAY'));
       setSelectedEarningIds([]);
       setPayNotes('');
-      setSuccess('Payment settled and linked earnings marked PAID.');
-      await loadAll();
+      setDrawer(null);
+      setFeedback('Artisan wage payout processed cleanly.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create payment.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to process payout.');
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleProcessPendingPayment(id: string): Promise<void> {
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest(`/api/v1/artisans/payments/${id}/process`, { method: 'PATCH' });
-      setSuccess('Pending payment marked PROCESSED and linked earnings marked PAID.');
-      await loadAll();
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to process payment.');
-    }
-  }
-
-  const eligibleEarningsForPay = earnings.filter(
-    (e) =>
-      e.artisanId === payArtisanId &&
-      !e.paymentId &&
-      (e.status === 'PENDING' || e.status === 'APPROVED'),
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredArtisans = artisans.filter(
+    (a) =>
+      !normalizedSearch ||
+      a.fullName.toLowerCase().includes(normalizedSearch) ||
+      a.artisanCode.toLowerCase().includes(normalizedSearch) ||
+      a.cluster.name.toLowerCase().includes(normalizedSearch),
   );
-  const selectedPayoutTotal = eligibleEarningsForPay
-    .filter((e) => selectedEarningIds.includes(e.id))
-    .reduce((sum, e) => sum + Number(e.grossAmount), 0);
 
-  const unpaidTotal = earnings
-    .filter((e) => e.status === 'PENDING' || e.status === 'APPROVED')
-    .reduce((sum, e) => sum + Number(e.grossAmount), 0);
-  const settledTotal = payments
+  const unpaidEarnings = earnings.filter((e) => e.status === 'PENDING' || e.status === 'APPROVED');
+  const unpaidTotal = unpaidEarnings.reduce((s, e) => s + Number(e.grossAmount), 0);
+  const paidTotal = payments
     .filter((p) => p.status === 'PROCESSED')
-    .reduce((sum, p) => sum + Number(p.totalAmount), 0);
+    .reduce((s, p) => s + Number(p.totalAmount), 0);
+
+  const payableForSelectedArtisan = unpaidEarnings.filter((e) => e.artisanId === payArtisanId);
+
+  const artisanColumns: Column<Artisan>[] = [
+    {
+      key: 'code',
+      header: 'Code',
+      render: (a) => <strong className="mono">{a.artisanCode}</strong>,
+    },
+    { key: 'name', header: 'Craftsperson', render: (a) => <strong>{a.fullName}</strong> },
+    {
+      key: 'cluster',
+      header: 'Assigned Hub',
+      render: (a) => (
+        <div>
+          <span>{a.cluster.name}</span>
+          <span className="cell-sub mono">{a.cluster.code}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (a) => <StatusBadge status={a.isActive ? 'ACTIVE' : 'INACTIVE'} />,
+    },
+  ];
+
+  const attendanceColumns: Column<AttendanceRecord>[] = [
+    {
+      key: 'date',
+      header: 'Date',
+      render: (r) => new Date(r.attendanceDate).toLocaleDateString(),
+    },
+    {
+      key: 'art',
+      header: 'Craftsperson',
+      render: (r) => (
+        <div>
+          <span className="cell-title">{r.artisan.fullName}</span>
+          <span className="cell-sub mono">{r.artisan.artisanCode}</span>
+        </div>
+      ),
+    },
+    { key: 'cluster', header: 'Hub', render: (r) => r.cluster.name },
+    { key: 'status', header: 'Attendance', render: (r) => <StatusBadge status={r.status} /> },
+  ];
+
+  const rateColumns: Column<WorkRate>[] = [
+    { key: 'basis', header: 'Basis', render: (r) => <StatusBadge status={r.rateBasis} /> },
+    {
+      key: 'amt',
+      header: 'Rate (INR)',
+      render: (r) => <strong className="mono">{formatInr(r.rateAmount)}</strong>,
+    },
+    { key: 'cluster', header: 'Cluster Scope', render: (r) => r.cluster?.name ?? 'All Hubs' },
+    { key: 'prod', header: 'SKU Scope', render: (r) => r.product?.name ?? 'All Products' },
+    {
+      key: 'eff',
+      header: 'Effective From',
+      render: (r) => new Date(r.effectiveFrom).toLocaleDateString(),
+    },
+  ];
+
+  const earningColumns: Column<ArtisanEarning>[] = [
+    {
+      key: 'date',
+      header: 'Earned Date',
+      render: (e) => new Date(e.earnedDate).toLocaleDateString(),
+    },
+    {
+      key: 'art',
+      header: 'Craftsperson',
+      render: (e) => (
+        <div>
+          <span className="cell-title">{e.artisan.fullName}</span>
+          <span className="cell-sub mono">{e.artisan.cluster.name}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'units',
+      header: 'Units / Rate',
+      render: (e) => (
+        <span className="mono">
+          {e.quantityOrUnits} × {formatInr(e.workRate.rateAmount)} ({e.workRate.rateBasis})
+        </span>
+      ),
+    },
+    {
+      key: 'gross',
+      header: 'Gross Earning',
+      render: (e) => <strong className="mono">{formatInr(e.grossAmount)}</strong>,
+    },
+    { key: 'status', header: 'Status', render: (e) => <StatusBadge status={e.status} /> },
+    {
+      key: 'act',
+      header: 'Actions',
+      render: (e) =>
+        canWritePay && e.status === 'PENDING' ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              void handleApproveEarning(e.id);
+            }}
+          >
+            <IconCheck size={13} /> Approve
+          </button>
+        ) : e.payment ? (
+          <span className="mono" style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+            {e.payment.paymentReference}
+          </span>
+        ) : null,
+    },
+  ];
+
+  const paymentColumns: Column<PaymentRecord>[] = [
+    {
+      key: 'ref',
+      header: 'Payout Ref',
+      render: (p) => <strong className="mono">{p.paymentReference}</strong>,
+    },
+    {
+      key: 'art',
+      header: 'Recipient Artisan',
+      render: (p) => (
+        <div>
+          <span className="cell-title">{p.artisan.fullName}</span>
+          <span className="cell-sub mono">{p.artisan.cluster.name}</span>
+        </div>
+      ),
+    },
+    { key: 'cnt', header: 'Earning Lines', render: (p) => `${String(p.earnings.length)} lines` },
+    {
+      key: 'amt',
+      header: 'Total Disbursed',
+      render: (p) => <strong className="mono">{formatInr(p.totalAmount)}</strong>,
+    },
+    { key: 'status', header: 'Status', render: (p) => <StatusBadge status={p.status} /> },
+    {
+      key: 'slip',
+      header: 'Payslip',
+      render: (p) => (
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => {
+            setSlipPayment(p);
+            setDrawer('print-slip');
+          }}
+        >
+          <IconPrinter size={13} /> Print Slip
+        </button>
+      ),
+    },
+  ];
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-head">
         <div>
-          <h1>Artisans, Attendance & Payroll Settlement</h1>
-          <p>
-            Manage artisan rosters, track attendance, configure fair piece rates, approve earnings,
-            and settle batch payouts.
+          <span className="page-eyebrow">
+            <IconArtisans size={12} /> Craftsperson Welfare &amp; Payroll
+          </span>
+          <h1>Artisans, Attendance &amp; Wage Settlements</h1>
+          <p className="page-subtitle">
+            Manage cluster artisan rosters, daily attendance, piece rates, approved earnings, and
+            printable payout slips.
           </p>
         </div>
+
         <div className="page-actions">
-          {canReadPayments && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={earnings.length === 0}
-              onClick={() => {
-                downloadCsv(
-                  'kottravai-artisan-earnings.csv',
-                  [
-                    'Earned Date',
-                    'Artisan Code',
-                    'Artisan',
-                    'Units',
-                    'Rate',
-                    'Gross (INR)',
-                    'Status',
-                    'Payment Ref',
-                  ],
-                  earnings.map((e) => [
-                    e.earnedDate.slice(0, 10),
-                    e.artisan.artisanCode,
-                    e.artisan.fullName,
-                    e.quantityOrUnits,
-                    e.appliedRateAmount,
-                    e.grossAmount,
-                    e.status,
-                    e.payment?.paymentReference ?? '',
-                  ]),
-                );
-              }}
-            >
-              Export Payroll CSV
-            </button>
-          )}
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary"
             onClick={() => {
-              window.print();
+              downloadCsv(
+                'kottravai-artisan-roster.csv',
+                ['Code', 'Full Name', 'Cluster', 'Status'],
+                filteredArtisans.map((a) => [
+                  a.artisanCode,
+                  a.fullName,
+                  a.cluster.name,
+                  a.isActive ? 'ACTIVE' : 'INACTIVE',
+                ]),
+              );
             }}
           >
-            Print Summary
+            <IconDownload size={15} /> Roster CSV
           </button>
+          {canWriteArt && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-attendance');
+                }}
+              >
+                Mark Attendance
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-artisan');
+                }}
+              >
+                <IconPlus size={15} /> Artisan
+              </button>
+            </>
+          )}
+          {canWritePay && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-rate');
+                }}
+              >
+                <IconPlus size={15} /> Work Rate
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-earning');
+                }}
+              >
+                <IconPlus size={15} /> Accrue Wage
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDrawer('settle-payment');
+                }}
+              >
+                <IconCheck size={15} /> Settle Payout
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {canReadPayments && (
-        <div className="grid-cards">
-          <KpiCard
-            label="Active Artisans"
-            value={String(artisans.length)}
-            hint="Registered craft workers"
-          />
-          <KpiCard
-            label="Unpaid Earnings Queue"
-            value={formatInr(unpaidTotal)}
-            hint="Pending + approved earnings due"
-            tone={unpaidTotal > 0 ? 'warning' : 'success'}
-          />
-          <KpiCard
-            label="Processed Payouts"
-            value={formatInr(settledTotal)}
-            hint={`${String(payments.filter((p) => p.status === 'PROCESSED').length)} settled disbursement(s)`}
-            tone="success"
-          />
-        </div>
-      )}
+      <AlertBanner kind="error" message={error} />
+      <AlertBanner kind="success" message={feedback} />
 
-      <div className="tabs">
+      <div className="kpi-grid">
+        <KpiCard
+          label="Active Craft Artisans"
+          tone="brand"
+          icon={<IconArtisans size={16} />}
+          value={artisans.filter((a) => a.isActive).length}
+          sub={`${String(artisans.length)} enrolled across clusters`}
+        />
+        <KpiCard
+          label="Recent Attendance Entries"
+          value={attendance.length}
+          sub={`${String(attendance.filter((a) => a.status === 'PRESENT').length)} present logs`}
+        />
+        {canReadPay && (
+          <>
+            <KpiCard
+              label="Unpaid Earnings Pool"
+              tone={unpaidTotal > 0 ? 'warning' : 'success'}
+              value={formatInr(unpaidTotal)}
+              sub={`${String(unpaidEarnings.length)} lines pending or approved`}
+            />
+            <KpiCard
+              label="Total Wages Settled"
+              tone="success"
+              value={formatInr(paidTotal)}
+              sub={`${String(payments.length)} payout records`}
+            />
+          </>
+        )}
+      </div>
+
+      <div className="pill-tabs" role="tablist">
         <button
           type="button"
-          className={tab === 'artisans' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'artisans'}
+          className={`pill-tab ${tab === 'artisans' ? 'active' : ''}`}
           onClick={() => {
             setTab('artisans');
           }}
         >
-          Artisans ({artisans.length})
+          Artisans <span className="pill-count">{artisans.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'attendance' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'attendance'}
+          className={`pill-tab ${tab === 'attendance' ? 'active' : ''}`}
           onClick={() => {
             setTab('attendance');
           }}
         >
-          Attendance ({attendance.length})
+          Attendance <span className="pill-count">{attendance.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'rates' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'rates'}
+          className={`pill-tab ${tab === 'rates' ? 'active' : ''}`}
           onClick={() => {
             setTab('rates');
           }}
         >
-          Work Rates ({workRates.length})
+          Piece Rates <span className="pill-count">{workRates.length}</span>
         </button>
-        {canReadPayments && (
-          <button
-            type="button"
-            className={tab === 'earnings' ? 'active' : ''}
-            onClick={() => {
-              setTab('earnings');
-            }}
-          >
-            Earnings & Payments ({earnings.length})
-          </button>
+        {canReadPay && (
+          <>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'earnings'}
+              className={`pill-tab ${tab === 'earnings' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('earnings');
+              }}
+            >
+              Earnings <span className="pill-count">{earnings.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'payments'}
+              className={`pill-tab ${tab === 'payments' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('payments');
+              }}
+            >
+              Payout Slips <span className="pill-count">{payments.length}</span>
+            </button>
+          </>
         )}
       </div>
 
-      <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
+      <section className="panel">
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter artisan records"
+                placeholder="Search artisan name, code, or hub..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+        </div>
 
-      {tab === 'artisans' && canWriteArtisans && (
+        {tab === 'artisans' && (
+          <DataTable
+            columns={artisanColumns}
+            rows={filteredArtisans}
+            rowKey={(a) => a.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No artisan records found."
+          />
+        )}
+        {tab === 'attendance' && (
+          <DataTable
+            columns={attendanceColumns}
+            rows={attendance}
+            rowKey={(r) => r.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No attendance records logged yet."
+          />
+        )}
+        {tab === 'rates' && (
+          <DataTable
+            columns={rateColumns}
+            rows={workRates}
+            rowKey={(r) => r.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No work rates configured yet."
+          />
+        )}
+        {tab === 'earnings' && canReadPay && (
+          <DataTable
+            columns={earningColumns}
+            rows={earnings}
+            rowKey={(e) => e.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No artisan earnings accrued yet."
+          />
+        )}
+        {tab === 'payments' && canReadPay && (
+          <DataTable
+            columns={paymentColumns}
+            rows={payments}
+            rowKey={(p) => p.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No payouts processed yet."
+          />
+        )}
+      </section>
+
+      {/* Drawer: Register Artisan */}
+      <Drawer
+        open={drawer === 'new-artisan'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Enroll Craftsperson"
+        subtitle="Assign a unique craft ID and manufacturing hub."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="art-form" className="btn" disabled={submitting}>
+              {submitting ? 'Enrolling...' : 'Enroll Artisan'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="art-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateArtisan(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Register New Artisan</h3>
-          <div className="form-grid">
-            <label className="field">
-              Artisan Code *
-              <input
-                required
-                placeholder="ART-MDR-03"
-                value={artisanCode}
-                onChange={(e) => {
-                  setArtisanCode(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Full Name *
-              <input
-                required
-                value={fullName}
-                onChange={(e) => {
-                  setFullName(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Artisan Cluster *
-              <select
-                required
-                value={clusterId}
-                onChange={(e) => {
-                  setClusterId(e.target.value);
-                }}
-              >
-                <option value="">Select cluster...</option>
-                {clusters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div>
+            <label htmlFor="a-code">Artisan Code</label>
+            <input
+              id="a-code"
+              className="mono"
+              required
+              value={artCode}
+              onChange={(e) => {
+                setArtCode(e.target.value);
+              }}
+            />
           </div>
-          <button type="submit" className="btn" disabled={submitting || !clusterId}>
-            Register Artisan
-          </button>
+          <div>
+            <label htmlFor="a-name">Full Name</label>
+            <input
+              id="a-name"
+              required
+              value={artName}
+              onChange={(e) => {
+                setArtName(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label htmlFor="a-cl">Craft Cluster</label>
+            <select
+              id="a-cl"
+              required
+              value={artClusterId}
+              onChange={(e) => {
+                setArtClusterId(e.target.value);
+              }}
+            >
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'attendance' && canWriteArtisans && (
+      {/* Drawer: Record Attendance */}
+      <Drawer
+        open={drawer === 'new-attendance'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Record Workshop Attendance"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="att-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Mark Attendance'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="att-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleRecordAttendance(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Record Daily Attendance</h3>
+          <div>
+            <label htmlFor="att-art">Artisan</label>
+            <select
+              id="att-art"
+              required
+              value={attArtisanId}
+              onChange={(e) => {
+                setAttArtisanId(e.target.value);
+              }}
+            >
+              {artisans.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.fullName} ({a.artisanCode})
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="form-grid">
-            <label className="field">
-              Artisan *
-              <select
-                required
-                value={attArtisanId}
-                onChange={(e) => {
-                  setAttArtisanId(e.target.value);
-                }}
-              >
-                <option value="">Select artisan...</option>
-                {artisans.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.artisanCode} — {a.fullName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Date *
+            <div>
+              <label htmlFor="att-date">Date</label>
               <input
+                id="att-date"
                 type="date"
                 required
                 value={attDate}
@@ -611,13 +944,14 @@ export function ArtisansPaymentsPage() {
                   setAttDate(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Status *
+            </div>
+            <div>
+              <label htmlFor="att-st">Status</label>
               <select
+                id="att-st"
                 value={attStatus}
                 onChange={(e) => {
-                  setAttStatus(e.target.value as 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'LEAVE');
+                  setAttStatus(e.target.value as 'PRESENT' | 'HALF_DAY' | 'ABSENT' | 'LEAVE');
                 }}
               >
                 <option value="PRESENT">PRESENT</option>
@@ -625,69 +959,47 @@ export function ArtisansPaymentsPage() {
                 <option value="ABSENT">ABSENT</option>
                 <option value="LEAVE">LEAVE</option>
               </select>
-            </label>
-            <label className="field">
-              Notes
-              <input
-                value={attNotes}
-                onChange={(e) => {
-                  setAttNotes(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn" disabled={submitting || !attArtisanId}>
-            Record Attendance
-          </button>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'rates' && canWritePayments && (
+      {/* Drawer: Create Work Rate */}
+      <Drawer
+        open={drawer === 'new-rate'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Define Piece-Rate Compensation"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="rate-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Rate'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="rate-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateWorkRate(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Create Effective-Dated Work Rate</h3>
           <div className="form-grid">
-            <label className="field">
-              Cluster (Optional)
+            <div>
+              <label htmlFor="wr-basis">Rate Basis</label>
               <select
-                value={rateClusterId}
-                onChange={(e) => {
-                  setRateClusterId(e.target.value);
-                }}
-              >
-                <option value="">All Clusters (Default Rate)</option>
-                {clusters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {canReadOrders && (
-              <label className="field">
-                Product (Optional)
-                <select
-                  value={rateProductId}
-                  onChange={(e) => {
-                    setRateProductId(e.target.value);
-                  }}
-                >
-                  <option value="">All Products</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.sku} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className="field">
-              Rate Basis *
-              <select
+                id="wr-basis"
                 value={rateBasis}
                 onChange={(e) => {
                   setRateBasis(e.target.value as 'PER_UNIT' | 'PER_HOUR' | 'PER_DAY');
@@ -697,464 +1009,384 @@ export function ArtisansPaymentsPage() {
                 <option value="PER_HOUR">PER_HOUR</option>
                 <option value="PER_DAY">PER_DAY</option>
               </select>
-            </label>
-            <label className="field">
-              Amount (INR) *
+            </div>
+            <div>
+              <label htmlFor="wr-amt">Rate Amount (INR)</label>
               <input
+                id="wr-amt"
                 type="number"
+                step="0.5"
                 min="1"
-                step="0.01"
                 required
                 value={rateAmount}
                 onChange={(e) => {
                   setRateAmount(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Effective From *
+            </div>
+          </div>
+          <div>
+            <label htmlFor="wr-cl">Cluster Hub</label>
+            <select
+              id="wr-cl"
+              value={rateClusterId}
+              onChange={(e) => {
+                setRateClusterId(e.target.value);
+              }}
+            >
+              <option value="">All Clusters</option>
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="wr-prod">Product SKU (Optional)</label>
+            <select
+              id="wr-prod"
+              value={rateProductId}
+              onChange={(e) => {
+                setRateProductId(e.target.value);
+              }}
+            >
+              <option value="">All Craft Products</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.sku})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="wr-from">Effective From</label>
+            <input
+              id="wr-from"
+              type="date"
+              required
+              value={rateFrom}
+              onChange={(e) => {
+                setRateFrom(e.target.value);
+              }}
+            />
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Accrue Earning */}
+      <Drawer
+        open={drawer === 'new-earning'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Accrue Artisan Wage Earning"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="earn-form" className="btn" disabled={submitting}>
+              {submitting ? 'Accruing...' : 'Record Earning'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="earn-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreateEarning(e);
+          }}
+        >
+          <div>
+            <label htmlFor="er-art">Artisan</label>
+            <select
+              id="er-art"
+              required
+              value={earnArtisanId}
+              onChange={(e) => {
+                setEarnArtisanId(e.target.value);
+              }}
+            >
+              {artisans.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.fullName} ({a.artisanCode})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="er-rate">Applicable Work Rate</label>
+            <select
+              id="er-rate"
+              required
+              value={earnRateId}
+              onChange={(e) => {
+                setEarnRateId(e.target.value);
+              }}
+            >
+              {workRates.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {formatInr(r.rateAmount)} {r.rateBasis} ·{' '}
+                  {r.product?.name ?? r.cluster?.name ?? 'General'}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="er-qty">Units / Hours Completed</label>
               <input
-                type="date"
+                id="er-qty"
+                type="number"
+                step="0.5"
+                min="0.5"
                 required
-                value={rateEffectiveFrom}
+                value={earnQty}
                 onChange={(e) => {
-                  setRateEffectiveFrom(e.target.value);
+                  setEarnQty(e.target.value);
                 }}
               />
-            </label>
+            </div>
+            <div>
+              <label htmlFor="er-date">Earned Date</label>
+              <input
+                id="er-date"
+                type="date"
+                required
+                value={earnDate}
+                onChange={(e) => {
+                  setEarnDate(e.target.value);
+                }}
+              />
+            </div>
           </div>
-          <button type="submit" className="btn" disabled={submitting}>
-            Save Work Rate
-          </button>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'earnings' && canWritePayments && (
-        <div className="grid-two">
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleCreateEarning(e);
-            }}
-          >
-            <h3 style={{ marginTop: 0 }}>Calculate & Record Earning</h3>
-            <div className="form-grid">
-              <label className="field">
-                Artisan *
-                <select
-                  required
-                  value={earnArtisanId}
-                  onChange={(e) => {
-                    setEarnArtisanId(e.target.value);
-                    setEarnWorkLogId('');
-                  }}
-                >
-                  <option value="">Select artisan...</option>
-                  {artisans.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.artisanCode} — {a.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Work Rate *
-                <select
-                  required
-                  value={earnRateId}
-                  onChange={(e) => {
-                    setEarnRateId(e.target.value);
-                  }}
-                >
-                  <option value="">Select work rate...</option>
-                  {workRates.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {formatInr(r.rateAmount)} / {r.rateBasis}
-                      {r.product ? ` — ${r.product.name}` : ''}
-                      {r.cluster ? ` (${r.cluster.code})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {canReadProduction && (
-                <label className="field">
-                  Link Work Log (Optional)
-                  <select
-                    value={earnWorkLogId}
-                    onChange={(e) => {
-                      setEarnWorkLogId(e.target.value);
-                      const wl = workLogs.find((w) => w.id === e.target.value);
-                      if (wl) setEarnUnits(wl.quantityCompleted);
+      {/* Drawer: Settle Payment */}
+      <Drawer
+        open={drawer === 'settle-payment'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        size="lg"
+        title="Disburse Artisan Wage Payout"
+        subtitle="Select an artisan and check payable earning entries to settle."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="pay-form"
+              className="btn"
+              disabled={submitting || selectedEarningIds.length === 0}
+            >
+              {submitting
+                ? 'Settling...'
+                : `Settle ${String(selectedEarningIds.length)} Earning(s)`}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="pay-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreatePayment(e);
+          }}
+        >
+          <div className="form-grid">
+            <div>
+              <label htmlFor="pay-ref">Payment Reference</label>
+              <input
+                id="pay-ref"
+                className="mono"
+                required
+                value={payRef}
+                onChange={(e) => {
+                  setPayRef(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="pay-art">Craftsperson</label>
+              <select
+                id="pay-art"
+                required
+                value={payArtisanId}
+                onChange={(e) => {
+                  setPayArtisanId(e.target.value);
+                  setSelectedEarningIds([]);
+                }}
+              >
+                {artisans.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.fullName} ({a.artisanCode})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <p className="form-section-title">Unpaid Earnings ({payableForSelectedArtisan.length})</p>
+
+          {payableForSelectedArtisan.length === 0 ? (
+            <p className="muted" style={{ fontSize: '0.86rem' }}>
+              No unpaid earning entries found for this craftsperson.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              {payableForSelectedArtisan.map((item) => {
+                const checked = selectedEarningIds.includes(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '0.65rem 0.8rem',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      background: checked ? 'var(--brand-light)' : '#fcfaf6',
+                      marginBottom: 0,
+                      cursor: 'pointer',
                     }}
                   >
-                    <option value="">Standalone calculation</option>
-                    {workLogs
-                      .filter((wl) => !earnArtisanId || wl.artisan.id === earnArtisanId)
-                      .map((wl) => (
-                        <option key={wl.id} value={wl.id}>
-                          {wl.productionBatch.batchNumber} — {wl.quantityCompleted} units on{' '}
-                          {wl.workDate.slice(0, 10)}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              )}
-              <label className="field">
-                Quantity / Units *
-                <input
-                  type="number"
-                  min="0.001"
-                  step="0.001"
-                  required
-                  value={earnUnits}
-                  onChange={(e) => {
-                    setEarnUnits(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Earned Date *
-                <input
-                  type="date"
-                  required
-                  value={earnDate}
-                  onChange={(e) => {
-                    setEarnDate(e.target.value);
-                  }}
-                />
-              </label>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setSelectedEarningIds((prev) =>
+                            e.target.checked
+                              ? [...prev, item.id]
+                              : prev.filter((id) => id !== item.id),
+                          );
+                        }}
+                      />
+                      <span>
+                        <strong>{new Date(item.earnedDate).toLocaleDateString()}</strong> ·{' '}
+                        {item.quantityOrUnits} units ({item.status})
+                      </span>
+                    </span>
+                    <strong className="mono">{formatInr(item.grossAmount)}</strong>
+                  </label>
+                );
+              })}
             </div>
-            <button
-              type="submit"
-              className="btn"
-              disabled={submitting || !earnArtisanId || !earnRateId}
-            >
-              Record Earning
-            </button>
-          </form>
+          )}
 
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleCreatePayment(e);
+          <div>
+            <label htmlFor="pay-notes">Bank / UPI / Cash Voucher Notes</label>
+            <input
+              id="pay-notes"
+              value={payNotes}
+              onChange={(e) => {
+                setPayNotes(e.target.value);
+              }}
+              placeholder="e.g., NEFT cluster settlement"
+            />
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Printable Wage Payslip */}
+      <Drawer
+        open={drawer === 'print-slip' && slipPayment !== null}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        size="lg"
+        title="Artisan Wage Settlement Slip"
+        footer={
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              window.print();
             }}
           >
-            <div className="card-header-row">
-              <h3>Settle Artisan Payment</h3>
-              <strong>Selected: {formatInr(selectedPayoutTotal)}</strong>
-            </div>
-            <div className="form-grid">
-              <label className="field">
-                Payment Reference *
-                <input
-                  required
-                  value={payReference}
-                  onChange={(e) => {
-                    setPayReference(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Artisan *
-                <select
-                  required
-                  value={payArtisanId}
-                  onChange={(e) => {
-                    setPayArtisanId(e.target.value);
-                    setSelectedEarningIds([]);
-                  }}
-                >
-                  <option value="">Select artisan...</option>
-                  {artisans.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.artisanCode} — {a.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Settlement Notes
-                <input
-                  placeholder="NEFT / UPI / Cash voucher note"
-                  value={payNotes}
-                  onChange={(e) => {
-                    setPayNotes(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-
-            <div style={{ marginBottom: '0.9rem' }}>
-              <div style={{ fontSize: '0.84rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-                Select Unpaid Earnings to Settle *
+            <IconPrinter size={15} /> Print Payslip
+          </button>
+        }
+      >
+        {slipPayment && (
+          <div className="slip-sheet">
+            <div className="slip-header">
+              <div>
+                <strong style={{ fontSize: '1.1rem' }}>KOTTRAVAI ARTISAN WAGE VOUCHER</strong>
+                <div className="cell-sub">{slipPayment.artisan.cluster.name}</div>
               </div>
-              {eligibleEarningsForPay.length === 0 ? (
-                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                  No unpaid, unlinked earnings available for the selected artisan.
-                </p>
-              ) : (
-                <div className="checkbox-list">
-                  {eligibleEarningsForPay.map((e) => {
-                    const checked = selectedEarningIds.includes(e.id);
-                    return (
-                      <div key={e.id} className="checkbox-item">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setSelectedEarningIds((prev) =>
-                                checked ? prev.filter((id) => id !== e.id) : [...prev, e.id],
-                              );
-                            }}
-                          />
-                          <span>
-                            {e.earnedDate.slice(0, 10)} • {e.quantityOrUnits} units @{' '}
-                            {formatInr(e.appliedRateAmount)}
-                          </span>
-                        </label>
-                        <span>
-                          <StatusBadge status={e.status} />{' '}
-                          <strong>{formatInr(e.grossAmount)}</strong>
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <StatusBadge status={slipPayment.status} />
             </div>
 
-            <button
-              type="submit"
-              className="btn"
-              disabled={submitting || !payArtisanId || selectedEarningIds.length === 0}
-            >
-              Settle & Mark Paid
-            </button>
-          </form>
-        </div>
-      )}
+            <div className="slip-meta-grid">
+              <div>
+                <span className="kpi-label">Payment Ref</span>
+                <div className="mono" style={{ fontWeight: 700 }}>
+                  {slipPayment.paymentReference}
+                </div>
+              </div>
+              <div>
+                <span className="kpi-label">Artisan Name &amp; Code</span>
+                <div style={{ fontWeight: 700 }}>
+                  {slipPayment.artisan.fullName} ({slipPayment.artisan.artisanCode})
+                </div>
+              </div>
+              <div>
+                <span className="kpi-label">Settlement Date</span>
+                <div>
+                  {slipPayment.paidAt
+                    ? new Date(slipPayment.paidAt).toLocaleDateString()
+                    : 'Pending'}
+                </div>
+              </div>
+              <div>
+                <span className="kpi-label">Total Net Settled</span>
+                <div className="mono" style={{ fontWeight: 800, fontSize: '1.1rem' }}>
+                  {formatInr(slipPayment.totalAmount)}
+                </div>
+              </div>
+            </div>
 
-      {tab === 'artisans' && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>Artisans & Cluster Roster</h2>
-          <DataTable
-            columns={[
-              {
-                key: 'code',
-                header: 'Artisan Code',
-                render: (r) => <strong>{r.artisanCode}</strong>,
-              },
-              { key: 'name', header: 'Name', render: (r) => r.fullName },
-              {
-                key: 'cluster',
-                header: 'Cluster',
-                render: (r) => (r.cluster ? `${r.cluster.code} — ${r.cluster.name}` : '-'),
-              },
-              {
-                key: 'status',
-                header: 'Status',
-                render: (r) => <StatusBadge status={r.isActive ? 'ACTIVE' : 'INACTIVE'} />,
-              },
-            ]}
-            rows={artisans}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        </div>
-      )}
-
-      {tab === 'attendance' && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>Cluster Attendance Ledger</h2>
-          <DataTable
-            columns={[
-              { key: 'date', header: 'Date', render: (r) => r.attendanceDate.slice(0, 10) },
-              {
-                key: 'art',
-                header: 'Artisan',
-                render: (r) => `${r.artisan.artisanCode} — ${r.artisan.fullName}`,
-              },
-              {
-                key: 'cl',
-                header: 'Cluster',
-                render: (r) => `${r.cluster.code} — ${r.cluster.name}`,
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-              { key: 'notes', header: 'Notes', render: (r) => r.notes ?? '-' },
-            ]}
-            rows={attendance}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        </div>
-      )}
-
-      {tab === 'rates' && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>Active Piece & Time Work Rates</h2>
-          <DataTable
-            columns={[
-              {
-                key: 'basis',
-                header: 'Basis',
-                render: (r) => <StatusBadge status={r.rateBasis} />,
-              },
-              {
-                key: 'amt',
-                header: 'Rate',
-                render: (r) => <strong>{formatInr(r.rateAmount)}</strong>,
-              },
-              {
-                key: 'prod',
-                header: 'Product',
-                render: (r) =>
-                  r.product ? `${r.product.sku} — ${r.product.name}` : 'All Products',
-              },
-              {
-                key: 'cl',
-                header: 'Cluster',
-                render: (r) =>
-                  r.cluster ? `${r.cluster.code} — ${r.cluster.name}` : 'All Clusters',
-              },
-              {
-                key: 'from',
-                header: 'Effective From',
-                render: (r) => r.effectiveFrom.slice(0, 10),
-              },
-              {
-                key: 'active',
-                header: 'Active',
-                render: (r) => <StatusBadge status={r.isActive ? 'ACTIVE' : 'INACTIVE'} />,
-              },
-            ]}
-            rows={workRates}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        </div>
-      )}
-
-      {tab === 'earnings' && canReadPayments && (
-        <>
-          <div className="card">
-            <h2 style={{ marginTop: 0 }}>Artisan Earnings Ledger</h2>
-            <DataTable
-              columns={[
-                { key: 'date', header: 'Earned Date', render: (r) => r.earnedDate.slice(0, 10) },
-                {
-                  key: 'art',
-                  header: 'Artisan',
-                  render: (r) => `${r.artisan.artisanCode} — ${r.artisan.fullName}`,
-                },
-                { key: 'units', header: 'Units', render: (r) => r.quantityOrUnits },
-                { key: 'rate', header: 'Rate', render: (r) => formatInr(r.appliedRateAmount) },
-                {
-                  key: 'gross',
-                  header: 'Gross',
-                  render: (r) => <strong>{formatInr(r.grossAmount)}</strong>,
-                },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  render: (r) => <StatusBadge status={r.status} />,
-                },
-                {
-                  key: 'pay',
-                  header: 'Payment Ref',
-                  render: (r) => r.payment?.paymentReference ?? '-',
-                },
-                ...(canWritePayments
-                  ? [
-                      {
-                        key: 'act',
-                        header: 'Action',
-                        render: (r: EarningRow) =>
-                          r.status === 'PENDING' ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handleApproveEarning(r.id);
-                              }}
-                            >
-                              Approve
-                            </button>
-                          ) : (
-                            '-'
-                          ),
-                      },
-                    ]
-                  : []),
-              ]}
-              rows={earnings}
-              rowKey={(r) => r.id}
-              loading={loading}
-              error={null}
-            />
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Earned Date</th>
+                    <th>Gross Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slipPayment.earnings.map((e) => (
+                    <tr key={e.id}>
+                      <td>{new Date(e.earnedDate).toLocaleDateString()}</td>
+                      <td className="mono">{formatInr(e.grossAmount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-
-          <div className="card">
-            <h2 style={{ marginTop: 0 }}>Payment Settlements History</h2>
-            <DataTable
-              columns={[
-                {
-                  key: 'ref',
-                  header: 'Payment Ref',
-                  render: (r) => <strong>{r.paymentReference}</strong>,
-                },
-                {
-                  key: 'art',
-                  header: 'Artisan',
-                  render: (r) => `${r.artisan.artisanCode} — ${r.artisan.fullName}`,
-                },
-                { key: 'items', header: 'Earnings', render: (r) => r.earnings.length },
-                {
-                  key: 'amt',
-                  header: 'Total',
-                  render: (r) => <strong>{formatInr(r.totalAmount)}</strong>,
-                },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  render: (r) => <StatusBadge status={r.status} />,
-                },
-                { key: 'paid', header: 'Paid At', render: (r) => r.paidAt?.slice(0, 10) ?? '-' },
-                { key: 'notes', header: 'Notes', render: (r) => r.notes ?? '-' },
-                ...(canWritePayments
-                  ? [
-                      {
-                        key: 'proc',
-                        header: 'Action',
-                        render: (r: PaymentRow) =>
-                          r.status === 'PENDING' ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handleProcessPendingPayment(r.id);
-                              }}
-                            >
-                              Mark Paid
-                            </button>
-                          ) : (
-                            'Settled'
-                          ),
-                      },
-                    ]
-                  : []),
-              ]}
-              rows={payments}
-              rowKey={(r) => r.id}
-              loading={loading}
-              error={null}
-            />
-          </div>
-        </>
-      )}
+        )}
+      </Drawer>
     </div>
   );
 }

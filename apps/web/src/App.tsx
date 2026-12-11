@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { AuthProvider } from './auth/AuthContext.tsx';
 import { useAuth } from './auth/auth-context.ts';
-import { AppShell, type NavSection } from './layout/AppShell.tsx';
+import type { NavSection } from './components/layout/navConfig.ts';
+import { AppShell } from './layout/AppShell.tsx';
 import { ArtisansPaymentsPage } from './pages/ArtisansPaymentsPage.tsx';
 import { AssistantPage } from './pages/AssistantPage.tsx';
 import { BomPage } from './pages/BomPage.tsx';
@@ -16,54 +17,53 @@ import { QualityPage } from './pages/QualityPage.tsx';
 
 function AuthenticatedApp() {
   const { isAuthenticated } = useAuth();
-  const [authView, setAuthView] = useState<'landing' | 'login'>('landing');
+  const [showLogin, setShowLogin] = useState(false);
   const [section, setSection] = useState<NavSection>('dashboard');
-  const [aiPromptDraft, setAiPromptDraft] = useState<string | null>(null);
+  const [aiInitialPrompt, setAiInitialPrompt] = useState<string | null>(null);
 
   if (!isAuthenticated) {
-    if (authView === 'login') {
+    if (!showLogin) {
       return (
-        <LoginPage
-          onBackToLanding={() => {
-            setAuthView('landing');
+        <LandingPage
+          onNavigateLogin={() => {
+            setShowLogin(true);
           }}
         />
       );
     }
     return (
-      <LandingPage
-        onOpenSignIn={() => {
-          setAuthView('login');
+      <LoginPage
+        onBack={() => {
+          setShowLogin(false);
         }}
       />
     );
   }
 
-  function handleNavigate(nextSection: NavSection): void {
-    if (nextSection !== 'assistant') {
-      setAiPromptDraft(null);
-    }
-    setSection(nextSection);
-  }
-
   function handleAskAi(prompt: string): void {
-    setAiPromptDraft(prompt);
+    setAiInitialPrompt(prompt);
     setSection('assistant');
   }
 
   return (
-    <AppShell activeSection={section} onNavigate={handleNavigate}>
-      {section === 'dashboard' && (
-        <DashboardPage onNavigate={handleNavigate} onAskAi={handleAskAi} />
-      )}
-      {section === 'orders' && <OrdersPage onAskAi={handleAskAi} />}
-      {section === 'procurement' && <ProcurementInventoryPage onAskAi={handleAskAi} />}
+    <AppShell
+      active={section}
+      onNavigate={(next) => {
+        if (next !== 'assistant') {
+          setAiInitialPrompt(null);
+        }
+        setSection(next);
+      }}
+    >
+      {section === 'dashboard' && <DashboardPage onNavigate={setSection} onAskAi={handleAskAi} />}
+      {section === 'orders' && <OrdersPage />}
+      {section === 'procurement' && <ProcurementInventoryPage />}
       {section === 'production' && <ProductionPage />}
+      {section === 'bom' && <BomPage />}
       {section === 'quality' && <QualityPage />}
       {section === 'artisans' && <ArtisansPaymentsPage />}
-      {section === 'bom' && <BomPage onNavigate={handleNavigate} />}
       {section === 'org' && <OrgPage />}
-      {section === 'assistant' && <AssistantPage initialPrompt={aiPromptDraft} />}
+      {section === 'assistant' && <AssistantPage initialPrompt={aiInitialPrompt} />}
     </AppShell>
   );
 }

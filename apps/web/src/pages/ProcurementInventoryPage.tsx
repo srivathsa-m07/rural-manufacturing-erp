@@ -2,17 +2,25 @@ import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
-import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { downloadCsv, formatInr, suggestDocCode } from '../components/ui/csvExport.ts';
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import {
+  IconAlertTriangle,
+  IconDownload,
+  IconPlus,
+  IconProcurement,
+  IconSearch,
+} from '../components/ui/Icons.tsx';
+import { KpiCard } from '../components/ui/KpiCard.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 
 interface Supplier {
   id: string;
   code: string;
   name: string;
-  contactName?: string | null;
-  phone?: string | null;
-  address?: string | null;
+  contactName: string | null;
+  phone: string | null;
 }
 
 interface RawMaterial {
@@ -24,37 +32,11 @@ interface RawMaterial {
   reorderThreshold: string | null;
 }
 
-interface ProductItem {
-  id: string;
-  sku: string;
-  name: string;
-  unitOfMeasure: string;
-}
-
-interface LocationItem {
+interface Location {
   id: string;
   code: string;
   name: string;
-  cluster?: { code: string; name: string } | null;
-}
-
-interface PoLineItem {
-  id: string;
-  rawMaterialId: string;
-  orderedQuantity: string;
-  unitCost: string;
-  lineTotal: string;
-  rawMaterial?: { sku: string; name: string; unitOfMeasure: string };
-}
-
-interface PurchaseOrder {
-  id: string;
-  poNumber: string;
-  status: string;
-  totalAmount: string;
-  expectedDate?: string | null;
-  supplier: { id: string; code: string; name: string };
-  items?: PoLineItem[];
+  clusterId: string | null;
 }
 
 interface StockRow {
@@ -65,19 +47,7 @@ interface StockRow {
   onHandQuantity: string;
 }
 
-interface MovementRow {
-  id: string;
-  movementType: string;
-  itemType: string;
-  quantityDelta: string;
-  occurredAt: string;
-  notes: string | null;
-  location: { name: string };
-  rawMaterial?: { sku: string; name: string } | null;
-  product?: { sku: string; name: string } | null;
-}
-
-interface ReorderAlertRow {
+interface ReorderAlert {
   rawMaterialId: string;
   sku: string;
   name: string;
@@ -87,1158 +57,1555 @@ interface ReorderAlertRow {
   shortfall: number;
 }
 
-type ProcTab = 'stock' | 'alerts' | 'movements' | 'pos' | 'suppliers' | 'materials';
+interface PoItem {
+  id: string;
+  rawMaterialId: string;
+  orderedQuantity: string;
+  receivedQuantity: string;
+  unitCost: string;
+  rawMaterial: { sku: string; name: string };
+}
 
-export function ProcurementInventoryPage({
-  onAskAi,
-}: {
-  onAskAi?: (prompt: string) => void;
-} = {}) {
+interface PurchaseOrder {
+  id: string;
+  poNumber: string;
+  status: string;
+  orderDate: string;
+  expectedDate: string | null;
+  totalAmount: string;
+  supplier: { code: string; name: string };
+  items: PoItem[];
+}
+
+interface StockMovement {
+  id: string;
+  movementType: string;
+  itemType: string;
+  quantityDelta: string;
+  occurredAt: string;
+  notes: string | null;
+  rawMaterial?: { sku: string; name: string } | null;
+  product?: { sku: string; name: string } | null;
+  location?: { code: string; name: string } | null;
+}
+
+type ProcTab = 'stock' | 'pos' | 'alerts' | 'movements' | 'suppliers';
+type ProcDrawer =
+  'new-po' | 'grn' | 'movement' | 'transfer' | 'new-supplier' | 'new-material' | null;
+
+export function ProcurementInventoryPage() {
   const { hasPermission } = useAuth();
-  const canWriteProcurement = hasPermission('procurement:write');
-  const canWriteInventory = hasPermission('inventory:write');
-  const canReadOrders = hasPermission('orders:read');
+  const canWriteProc = hasPermission('procurement:write');
+  const canWriteInv = hasPermission('inventory:write');
 
   const [tab, setTab] = useState<ProcTab>('stock');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<ProcDrawer>(null);
 
-  const [stock, setStock] = useState<StockRow[]>([]);
-  const [stockTypeFilter, setStockTypeFilter] = useState('');
-  const [reorderAlerts, setReorderAlerts] = useState<ReorderAlertRow[]>([]);
-  const [movements, setMovements] = useState<MovementRow[]>([]);
+  const [stockRows, setStockRows] = useState<StockRow[]>([]);
+  const [alerts, setAlerts] = useState<ReorderAlert[]>([]);
   const [pos, setPos] = useState<PurchaseOrder[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
-  const [products, setProducts] = useState<ProductItem[]>([]);
-  const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [materials, setMaterials] = useState<RawMaterial[]>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
 
-  // Supplier form
-  const [supCode, setSupCode] = useState('');
-  const [supName, setSupName] = useState('');
-  const [supContact, setSupContact] = useState('');
-  const [supPhone, setSupPhone] = useState('');
-  const [supAddress, setSupAddress] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Raw material form
-  const [rmSku, setRmSku] = useState('');
-  const [rmName, setRmName] = useState('');
-  const [rmUom, setRmUom] = useState('KG');
-  const [rmCost, setRmCost] = useState('');
-  const [rmThreshold, setRmThreshold] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
 
   // Create PO form
   const [poNumber, setPoNumber] = useState(() => suggestDocCode('PO'));
   const [poSupplierId, setPoSupplierId] = useState('');
-  const [poExpectedDate, setPoExpectedDate] = useState('');
-  const [poNotes, setPoNotes] = useState('');
   const [poMaterialId, setPoMaterialId] = useState('');
   const [poQty, setPoQty] = useState('50');
-  const [poUnitCost, setPoUnitCost] = useState('');
+  const [poExpectedDate, setPoExpectedDate] = useState('');
 
-  // Record Goods Receipt form
-  const [grnNumber, setGrnNumber] = useState(() => suggestDocCode('GRN'));
+  // GRN form
   const [grnPoId, setGrnPoId] = useState('');
+  const [grnReceiptNum, setGrnReceiptNum] = useState(() => suggestDocCode('GRN'));
   const [grnLocationId, setGrnLocationId] = useState('');
   const [grnPoItemId, setGrnPoItemId] = useState('');
-  const [grnQty, setGrnQty] = useState('');
+  const [grnQty, setGrnQty] = useState('25');
 
-  // Stock adjustment form
-  const [adjMaterialId, setAdjMaterialId] = useState('');
-  const [adjLocationId, setAdjLocationId] = useState('');
-  const [adjType, setAdjType] = useState<'RECEIPT' | 'ADJUSTMENT'>('ADJUSTMENT');
-  const [adjDelta, setAdjDelta] = useState('');
-  const [adjNotes, setAdjNotes] = useState('');
+  // Stock Movement form
+  const [movType, setMovType] = useState<'RECEIPT' | 'ISSUE' | 'ADJUSTMENT'>('ADJUSTMENT');
+  const [movMaterialId, setMovMaterialId] = useState('');
+  const [movLocationId, setMovLocationId] = useState('');
+  const [movQtyDelta, setMovQtyDelta] = useState('10');
+  const [movNotes, setMovNotes] = useState('');
 
-  const applyLookups = useCallback(
-    (
-      mats: RawMaterial[],
-      locs: LocationItem[],
-      sups: Supplier[],
-      poList: PurchaseOrder[],
-      prods?: ProductItem[],
-    ) => {
-      setRawMaterials(mats);
-      setLocations(locs);
-      setSuppliers(sups);
-      setPos(poList);
-      if (prods) setProducts(prods);
+  // Transfer form
+  const [trMaterialId, setTrMaterialId] = useState('');
+  const [trFromLocId, setTrFromLocId] = useState('');
+  const [trToLocId, setTrToLocId] = useState('');
+  const [trQty, setTrQty] = useState('10');
 
-      const firstSup = sups[0];
-      if (firstSup) setPoSupplierId((prev) => prev || firstSup.id);
-      const firstMat = mats[0];
-      if (firstMat) {
-        setPoMaterialId((prev) => prev || firstMat.id);
-        setPoUnitCost((prev) => prev || firstMat.standardUnitCost);
-        setAdjMaterialId((prev) => prev || firstMat.id);
-      }
-      const firstLoc = locs[0];
-      if (firstLoc) {
-        setGrnLocationId((prev) => prev || firstLoc.id);
-        setAdjLocationId((prev) => prev || firstLoc.id);
-      }
+  // Supplier & Raw Material forms
+  const [supCode, setSupCode] = useState(() => suggestDocCode('SUP'));
+  const [supName, setSupName] = useState('');
+  const [supContact, setSupContact] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+
+  const [matSku, setMatSku] = useState(() => suggestDocCode('RM'));
+  const [matName, setMatName] = useState('');
+  const [matUom, setMatUom] = useState('KG');
+  const [matCost, setMatCost] = useState('120');
+  const [matThreshold, setMatThreshold] = useState('20');
+
+  const fetchAll = useCallback(async () => {
+    const [stRes, alRes, poRes, supRes, matRes, locRes, movRes] = await Promise.all([
+      apiRequest<StockRow[]>('/api/v1/inventory/stock'),
+      apiRequest<ReorderAlert[]>('/api/v1/inventory/reorder-alerts'),
+      apiRequest<PurchaseOrder[]>('/api/v1/purchase-orders?pageSize=100'),
+      apiRequest<Supplier[]>('/api/v1/suppliers?pageSize=100'),
+      apiRequest<RawMaterial[]>('/api/v1/inventory/raw-materials'),
+      apiRequest<Location[]>('/api/v1/org/locations'),
+      apiRequest<StockMovement[]>('/api/v1/inventory/movements?pageSize=80'),
+    ]);
+    return {
+      stockRows: stRes.data,
+      alerts: alRes.data,
+      pos: poRes.data,
+      suppliers: supRes.data,
+      materials: matRes.data,
+      locations: locRes.data,
+      movements: movRes.data,
+    };
+  }, []);
+
+  const applyBundle = useCallback(
+    (bundle: {
+      stockRows: StockRow[];
+      alerts: ReorderAlert[];
+      pos: PurchaseOrder[];
+      suppliers: Supplier[];
+      materials: RawMaterial[];
+      locations: Location[];
+      movements: StockMovement[];
+    }) => {
+      setStockRows(bundle.stockRows);
+      setAlerts(bundle.alerts);
+      setPos(bundle.pos);
+      setSuppliers(bundle.suppliers);
+      setMaterials(bundle.materials);
+      setLocations(bundle.locations);
+      setMovements(bundle.movements);
+
+      setPoSupplierId((prev) => prev || bundle.suppliers[0]?.id || '');
+      setPoMaterialId((prev) => prev || bundle.materials[0]?.id || '');
+      setMovMaterialId((prev) => prev || bundle.materials[0]?.id || '');
+      setTrMaterialId((prev) => prev || bundle.materials[0]?.id || '');
+      setGrnLocationId((prev) => prev || bundle.locations[0]?.id || '');
+      setMovLocationId((prev) => prev || bundle.locations[0]?.id || '');
+      setTrFromLocId((prev) => prev || bundle.locations[0]?.id || '');
+      setTrToLocId((prev) => prev || bundle.locations[1]?.id || bundle.locations[0]?.id || '');
     },
     [],
   );
 
-  const loadLookups = useCallback(async () => {
-    try {
-      const [matsRes, locsRes, supsRes, posRes] = await Promise.all([
-        apiRequest<RawMaterial[]>('/api/v1/inventory/raw-materials'),
-        apiRequest<LocationItem[]>('/api/v1/org/locations'),
-        apiRequest<Supplier[]>('/api/v1/suppliers?page=1&pageSize=100'),
-        apiRequest<PurchaseOrder[]>('/api/v1/purchase-orders?page=1&pageSize=50'),
-      ]);
-      const prodRes = canReadOrders
-        ? await apiRequest<ProductItem[]>('/api/v1/products?page=1&pageSize=100')
-        : null;
-      applyLookups(matsRes.data, locsRes.data, supsRes.data, posRes.data, prodRes?.data);
-    } catch {
-      // ignore lookup warning; active tab reports errors
-    }
-  }, [applyLookups, canReadOrders]);
-
-  const loadTab = useCallback(async () => {
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
-      if (tab === 'stock') {
-        const res = await apiRequest<StockRow[]>('/api/v1/inventory/stock');
-        setStock(res.data);
-      } else if (tab === 'alerts') {
-        const res = await apiRequest<ReorderAlertRow[]>('/api/v1/inventory/reorder-alerts');
-        setReorderAlerts(res.data);
-      } else if (tab === 'movements') {
-        const res = await apiRequest<MovementRow[]>(
-          '/api/v1/inventory/movements?page=1&pageSize=50',
-        );
-        setMovements(res.data);
-      } else if (tab === 'pos') {
-        const res = await apiRequest<PurchaseOrder[]>('/api/v1/purchase-orders?page=1&pageSize=50');
-        setPos(res.data);
-      } else if (tab === 'suppliers') {
-        const res = await apiRequest<Supplier[]>('/api/v1/suppliers?page=1&pageSize=50');
-        setSuppliers(res.data);
-      } else {
-        const res = await apiRequest<RawMaterial[]>('/api/v1/inventory/raw-materials');
-        setRawMaterials(res.data);
-      }
+      applyBundle(await fetchAll());
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load procurement data.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load procurement & stock.');
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
-    async function runLookups(): Promise<void> {
+    async function run(): Promise<void> {
       try {
-        const [matsRes, locsRes, supsRes, posRes] = await Promise.all([
-          apiRequest<RawMaterial[]>('/api/v1/inventory/raw-materials'),
-          apiRequest<LocationItem[]>('/api/v1/org/locations'),
-          apiRequest<Supplier[]>('/api/v1/suppliers?page=1&pageSize=100'),
-          apiRequest<PurchaseOrder[]>('/api/v1/purchase-orders?page=1&pageSize=50'),
-        ]);
-        const prodRes = canReadOrders
-          ? await apiRequest<ProductItem[]>('/api/v1/products?page=1&pageSize=100')
-          : null;
+        const bundle = await fetchAll();
         if (!cancelled) {
-          applyLookups(matsRes.data, locsRes.data, supsRes.data, posRes.data, prodRes?.data);
+          applyBundle(bundle);
+          setError(null);
         }
-      } catch {
-        // ignore lookup warning
-      }
-    }
-    void runLookups();
-    return () => {
-      cancelled = true;
-    };
-  }, [applyLookups, canReadOrders]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function runTab(): Promise<void> {
-      try {
-        if (tab === 'stock') {
-          const res = await apiRequest<StockRow[]>('/api/v1/inventory/stock');
-          if (!cancelled) setStock(res.data);
-        } else if (tab === 'alerts') {
-          const res = await apiRequest<ReorderAlertRow[]>('/api/v1/inventory/reorder-alerts');
-          if (!cancelled) setReorderAlerts(res.data);
-        } else if (tab === 'movements') {
-          const res = await apiRequest<MovementRow[]>(
-            '/api/v1/inventory/movements?page=1&pageSize=50',
-          );
-          if (!cancelled) setMovements(res.data);
-        } else if (tab === 'pos') {
-          const res = await apiRequest<PurchaseOrder[]>(
-            '/api/v1/purchase-orders?page=1&pageSize=50',
-          );
-          if (!cancelled) setPos(res.data);
-        } else if (tab === 'suppliers') {
-          const res = await apiRequest<Supplier[]>('/api/v1/suppliers?page=1&pageSize=50');
-          if (!cancelled) setSuppliers(res.data);
-        } else {
-          const res = await apiRequest<RawMaterial[]>('/api/v1/inventory/raw-materials');
-          if (!cancelled) setRawMaterials(res.data);
-        }
-        if (!cancelled) setError(null);
       } catch (err: unknown) {
         if (!cancelled) {
           setError(
-            err instanceof ApiClientError ? err.message : 'Failed to load procurement data.',
+            err instanceof ApiClientError ? err.message : 'Failed to load procurement & stock.',
           );
         }
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-    void runTab();
+    void run();
     return () => {
       cancelled = true;
     };
-  }, [tab]);
+  }, [applyBundle, fetchAll]);
 
-  const materialMap = new Map(rawMaterials.map((m) => [m.id, m]));
-  const productMap = new Map(products.map((p) => [p.id, p]));
-  const locationMap = new Map(locations.map((l) => [l.id, l]));
-
-  const receivablePos = pos.filter(
-    (p) => p.status === 'ISSUED' || p.status === 'PARTIALLY_RECEIVED',
-  );
-  const selectedGrnPo = receivablePos.find((p) => p.id === grnPoId);
-
-  function handleSelectGrnPo(poId: string): void {
-    setGrnPoId(poId);
-    const po = receivablePos.find((p) => p.id === poId);
-    const firstItem = po?.items?.[0];
-    setGrnPoItemId(firstItem?.id ?? '');
-    setGrnQty(firstItem?.orderedQuantity ?? '');
-  }
-
-  function handleDraftPoFromAlert(alert: ReorderAlertRow): void {
-    const mat = materialMap.get(alert.rawMaterialId);
-    setPoMaterialId(alert.rawMaterialId);
-    setPoQty(String(Math.max(alert.shortfall, alert.reorderThreshold)));
-    setPoUnitCost(mat?.standardUnitCost ?? '');
-    setPoNumber(suggestDocCode('PO'));
-    setPoNotes(
-      `Replenishment for ${alert.sku} (shortfall ${String(alert.shortfall)} ${alert.unitOfMeasure})`,
+  function handleDownloadStockCsv(): void {
+    downloadCsv(
+      'kottravai-warehouse-stock.csv',
+      [
+        'Material / SKU',
+        'SKU',
+        'Warehouse Hub',
+        'Hub Code',
+        'On Hand',
+        'Unit',
+        'Est Value (INR)',
+        'Health',
+      ],
+      enrichedStock.map((r) => [
+        r.itemName,
+        r.sku,
+        r.locationName,
+        r.locationCode,
+        r.onHand,
+        r.uom,
+        (r.onHand * r.unitCost).toFixed(2),
+        r.isLow ? 'LOW_STOCK' : 'HEALTHY',
+      ]),
     );
-    setTab('pos');
-    setSuccess(`Pre-filled replenishment PO form for ${alert.sku}.`);
   }
 
-  async function handleCreatePurchaseOrder(e: SyntheticEvent): Promise<void> {
+  async function handleCreatePo(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/purchase-orders', {
         method: 'POST',
         body: JSON.stringify({
-          poNumber: poNumber.trim(),
+          poNumber,
           supplierId: poSupplierId,
-          ...(poExpectedDate ? { expectedDate: poExpectedDate } : {}),
-          ...(poNotes.trim() ? { notes: poNotes.trim() } : {}),
-          items: [
-            {
-              rawMaterialId: poMaterialId,
-              orderedQuantity: poQty,
-              ...(poUnitCost.trim() ? { unitCost: poUnitCost.trim() } : {}),
-            },
-          ],
+          expectedDate: poExpectedDate || undefined,
+          items: [{ rawMaterialId: poMaterialId, orderedQuantity: poQty }],
         }),
       });
       setPoNumber(suggestDocCode('PO'));
-      setPoNotes('');
-      setSuccess('Purchase order created in DRAFT status.');
-      await Promise.all([loadTab(), loadLookups()]);
+      setDrawer(null);
+      setFeedback('Purchase order created cleanly.');
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to create purchase order.');
-    }
-  }
-
-  async function handleRecordGoodsReceipt(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest('/api/v1/purchase-orders/goods-receipts', {
-        method: 'POST',
-        body: JSON.stringify({
-          receiptNumber: grnNumber.trim(),
-          purchaseOrderId: grnPoId,
-          locationId: grnLocationId,
-          items: [{ purchaseOrderItemId: grnPoItemId, receivedQuantity: grnQty }],
-        }),
-      });
-      setGrnNumber(suggestDocCode('GRN'));
-      setGrnQty('');
-      setSuccess('Goods receipt recorded and inventory ledger updated.');
-      await Promise.all([loadTab(), loadLookups()]);
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record goods receipt.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleIssuePo(id: string): Promise<void> {
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest(`/api/v1/purchase-orders/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'ISSUED' }),
       });
-      setSuccess('Purchase order issued to supplier.');
-      await Promise.all([loadTab(), loadLookups()]);
+      setFeedback('Purchase order issued to supplier.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to issue purchase order.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to issue PO.');
+    }
+  }
+
+  async function handleCreateGrn(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/purchase-orders/goods-receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          receiptNumber: grnReceiptNum,
+          purchaseOrderId: grnPoId,
+          locationId: grnLocationId,
+          items: [{ purchaseOrderItemId: grnPoItemId, receivedQuantity: grnQty }],
+        }),
+      });
+      setGrnReceiptNum(suggestDocCode('GRN'));
+      setDrawer(null);
+      setFeedback('Goods Receipt Note (GRN) posted and warehouse stock updated.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to post goods receipt.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRecordMovement(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/inventory/movements', {
+        method: 'POST',
+        body: JSON.stringify({
+          movementType: movType,
+          itemType: 'RAW_MATERIAL',
+          rawMaterialId: movMaterialId,
+          locationId: movLocationId,
+          quantityDelta: movQtyDelta,
+          notes: movNotes || undefined,
+        }),
+      });
+      setMovNotes('');
+      setDrawer(null);
+      setFeedback('Stock adjustment movement posted.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to record movement.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleTransfer(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/inventory/transfer', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemType: 'RAW_MATERIAL',
+          rawMaterialId: trMaterialId,
+          fromLocationId: trFromLocId,
+          toLocationId: trToLocId,
+          quantity: trQty,
+        }),
+      });
+      setDrawer(null);
+      setFeedback('Inter-hub stock transfer completed cleanly.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to transfer stock.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleCreateSupplier(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/suppliers', {
         method: 'POST',
         body: JSON.stringify({
-          code: supCode.trim(),
-          name: supName.trim(),
-          ...(supContact.trim() ? { contactName: supContact.trim() } : {}),
-          ...(supPhone.trim() ? { phone: supPhone.trim() } : {}),
-          ...(supAddress.trim() ? { address: supAddress.trim() } : {}),
+          code: supCode,
+          name: supName,
+          contactName: supContact || undefined,
+          phone: supPhone || undefined,
         }),
       });
-      setSupCode('');
+      setSupCode(suggestDocCode('SUP'));
       setSupName('');
       setSupContact('');
       setSupPhone('');
-      setSupAddress('');
-      setSuccess('Supplier created.');
-      await Promise.all([loadTab(), loadLookups()]);
+      setDrawer(null);
+      setFeedback('Supplier registered.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create supplier.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to add supplier.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleCreateMaterial(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/inventory/raw-materials', {
         method: 'POST',
         body: JSON.stringify({
-          sku: rmSku.trim(),
-          name: rmName.trim(),
-          unitOfMeasure: rmUom.trim(),
-          standardUnitCost: rmCost.trim(),
-          ...(rmThreshold.trim() ? { reorderThreshold: rmThreshold.trim() } : {}),
+          sku: matSku,
+          name: matName,
+          unitOfMeasure: matUom,
+          standardUnitCost: matCost,
+          reorderThreshold: matThreshold || undefined,
         }),
       });
-      setRmSku('');
-      setRmName('');
-      setRmCost('');
-      setRmThreshold('');
-      setSuccess('Raw material created.');
-      await Promise.all([loadTab(), loadLookups()]);
+      setMatSku(suggestDocCode('RM'));
+      setMatName('');
+      setDrawer(null);
+      setFeedback('Raw material added cleanly.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create raw material.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to add raw material.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  async function handleStockAdjustment(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest('/api/v1/inventory/movements', {
-        method: 'POST',
-        body: JSON.stringify({
-          movementType: adjType,
-          itemType: 'RAW_MATERIAL',
-          rawMaterialId: adjMaterialId,
-          locationId: adjLocationId,
-          quantityDelta: adjDelta.trim(),
-          ...(adjNotes.trim() ? { notes: adjNotes.trim() } : {}),
-        }),
-      });
-      setAdjDelta('');
-      setAdjNotes('');
-      setSuccess('Stock movement posted to ledger.');
-      await loadTab();
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record stock movement.');
-    }
-  }
+  const materialMap = new Map(materials.map((m) => [m.id, m]));
+  const locationMap = new Map(locations.map((l) => [l.id, l]));
+  const normalizedSearch = searchTerm.trim().toLowerCase();
 
-  const enrichedStock = stock
-    .filter((row) => !stockTypeFilter || row.itemType === stockTypeFilter)
-    .map((row) => {
+  const enrichedStock = stockRows
+    .map((row, idx) => {
       const mat = row.rawMaterialId ? materialMap.get(row.rawMaterialId) : undefined;
-      const prod = row.productId ? productMap.get(row.productId) : undefined;
       const loc = locationMap.get(row.locationId);
       const qty = Number(row.onHandQuantity);
       const threshold = Number(mat?.reorderThreshold ?? 0);
-      const isLow = Boolean(mat && threshold > 0 && qty <= threshold);
       return {
-        ...row,
-        sku: mat?.sku ?? prod?.sku ?? '-',
-        itemName: mat?.name ?? prod?.name ?? row.rawMaterialId ?? row.productId ?? '-',
-        unit: mat?.unitOfMeasure ?? prod?.unitOfMeasure ?? '',
-        locationName: loc ? `${loc.code} — ${loc.name}` : row.locationId,
-        health: isLow ? 'LOW STOCK' : 'HEALTHY',
+        key: `${row.locationId}-${row.rawMaterialId ?? row.productId ?? String(idx)}`,
+        itemName: mat?.name ?? (row.rawMaterialId ? 'Raw Material' : 'Finished Product'),
+        sku: mat?.sku ?? 'SKU',
+        uom: mat?.unitOfMeasure ?? 'UNIT',
+        locationName: loc?.name ?? row.locationId,
+        locationCode: loc?.code ?? '',
+        onHand: qty,
+        threshold,
+        isLow: row.itemType === 'RAW_MATERIAL' && threshold > 0 && qty <= threshold,
+        unitCost: Number(mat?.standardUnitCost ?? 0),
+        rawMaterialId: row.rawMaterialId,
       };
-    });
+    })
+    .filter(
+      (s) =>
+        !normalizedSearch ||
+        s.itemName.toLowerCase().includes(normalizedSearch) ||
+        s.sku.toLowerCase().includes(normalizedSearch) ||
+        s.locationName.toLowerCase().includes(normalizedSearch),
+    );
 
-  return (
-    <div>
-      <div className="page-header">
+  const filteredPos = pos.filter((p) => {
+    const matchesStatus = statusFilter === 'ALL' || p.status === statusFilter;
+    const matchesQuery =
+      !normalizedSearch ||
+      p.poNumber.toLowerCase().includes(normalizedSearch) ||
+      p.supplier.name.toLowerCase().includes(normalizedSearch);
+    return matchesStatus && matchesQuery;
+  });
+
+  const openPosCount = pos.filter(
+    (p) => p.status !== 'RECEIVED' && p.status !== 'CANCELLED',
+  ).length;
+  const totalStockValue = enrichedStock.reduce((s, r) => s + r.onHand * r.unitCost, 0);
+
+  const selectedGrnPo = pos.find((p) => p.id === grnPoId);
+
+  const stockColumns: Column<(typeof enrichedStock)[number]>[] = [
+    {
+      key: 'item',
+      header: 'Material / SKU',
+      render: (r) => (
         <div>
-          <h1>Procurement, Suppliers & Inventory Ledger</h1>
-          <p>
-            Track multi-location raw materials & finished goods, resolve reorder shortages, and
-            process supplier POs and GRNs.
-          </p>
+          <span className="cell-title">{r.itemName}</span>
+          <span className="cell-sub mono">{r.sku}</span>
         </div>
-        <div className="page-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={enrichedStock.length === 0}
-            onClick={() => {
-              downloadCsv(
-                'kottravai-stock-balance.csv',
-                ['Item Type', 'SKU', 'Item Name', 'Location', 'On-Hand', 'Unit', 'Health'],
-                enrichedStock.map((s) => [
-                  s.itemType,
-                  s.sku,
-                  s.itemName,
-                  s.locationName,
-                  s.onHandQuantity,
-                  s.unit,
-                  s.health,
-                ]),
-              );
-            }}
-          >
-            Export Stock CSV
-          </button>
-          {onAskAi && (
+      ),
+    },
+    {
+      key: 'loc',
+      header: 'Warehouse Hub',
+      render: (r) => (
+        <div>
+          <span className="cell-title">{r.locationName}</span>
+          <span className="cell-sub mono">{r.locationCode}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'qty',
+      header: 'On Hand',
+      render: (r) => (
+        <strong className="mono">
+          {r.onHand} {r.uom}
+        </strong>
+      ),
+    },
+    {
+      key: 'val',
+      header: 'Est. Value',
+      render: (r) => <span className="mono">{formatInr(r.onHand * r.unitCost)}</span>,
+    },
+    {
+      key: 'health',
+      header: 'Stock Health',
+      render: (r) =>
+        r.isLow ? (
+          <span className="badge badge-danger">Low (&le; {r.threshold})</span>
+        ) : (
+          <StatusBadge status="ACTIVE" />
+        ),
+    },
+  ];
+
+  const poColumns: Column<PurchaseOrder>[] = [
+    {
+      key: 'po',
+      header: 'PO # & Date',
+      render: (p) => (
+        <div>
+          <span className="cell-title mono">{p.poNumber}</span>
+          <span className="cell-sub">{new Date(p.orderDate).toLocaleDateString()}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'sup',
+      header: 'Supplier',
+      render: (p) => (
+        <div>
+          <span className="cell-title">{p.supplier.name}</span>
+          <span className="cell-sub mono">{p.supplier.code}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'items',
+      header: 'Material Line',
+      render: (p) => (
+        <div>
+          <span className="cell-title">{p.items[0]?.rawMaterial.name ?? 'Items'}</span>
+          <span className="cell-sub">
+            Ordered: {p.items[0]?.orderedQuantity ?? 0} · Received:{' '}
+            {p.items[0]?.receivedQuantity ?? 0}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'val',
+      header: 'PO Value',
+      render: (p) => <strong className="mono">{formatInr(p.totalAmount)}</strong>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (p) => <StatusBadge status={p.status} />,
+    },
+    {
+      key: 'act',
+      header: 'Actions',
+      render: (p) => (
+        <div className="row-actions">
+          {canWriteProc && p.status === 'DRAFT' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                void handleIssuePo(p.id);
+              }}
+            >
+              Issue PO
+            </button>
+          )}
+          {canWriteProc && (p.status === 'ISSUED' || p.status === 'PARTIALLY_RECEIVED') && (
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                onAskAi('Which raw materials are below reorder level and which POs are open?');
+                setGrnPoId(p.id);
+                const firstItem = p.items[0];
+                if (firstItem) {
+                  setGrnPoItemId(firstItem.id);
+                  const rem = Math.max(
+                    1,
+                    Number(firstItem.orderedQuantity) - Number(firstItem.receivedQuantity),
+                  );
+                  setGrnQty(String(rem));
+                }
+                setDrawer('grn');
               }}
             >
-              Ask AI: Stock & POs
+              Receive Goods (GRN)
             </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const alertColumns: Column<ReorderAlert>[] = [
+    {
+      key: 'mat',
+      header: 'Raw Material',
+      render: (a) => (
+        <div>
+          <span className="cell-title">{a.name}</span>
+          <span className="cell-sub mono">{a.sku}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'onHand',
+      header: 'Current On Hand',
+      render: (a) => (
+        <span className="mono">
+          {a.onHand} {a.unitOfMeasure}
+        </span>
+      ),
+    },
+    {
+      key: 'thresh',
+      header: 'Threshold',
+      render: (a) => (
+        <span className="mono">
+          {a.reorderThreshold} {a.unitOfMeasure}
+        </span>
+      ),
+    },
+    {
+      key: 'short',
+      header: 'Shortfall',
+      render: (a) => (
+        <span className="badge badge-danger">
+          -{a.shortfall} {a.unitOfMeasure}
+        </span>
+      ),
+    },
+    {
+      key: 'act',
+      header: 'Quick Replenish',
+      render: (a) =>
+        canWriteProc ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setPoMaterialId(a.rawMaterialId);
+              setPoQty(String(Math.max(25, Math.ceil(a.reorderThreshold * 2))));
+              setDrawer('new-po');
+            }}
+          >
+            <IconPlus size={13} /> Order Now
+          </button>
+        ) : null,
+    },
+  ];
+
+  const movementColumns: Column<StockMovement>[] = [
+    {
+      key: 'date',
+      header: 'Occurred At',
+      render: (m) => new Date(m.occurredAt).toLocaleString(),
+    },
+    {
+      key: 'type',
+      header: 'Movement',
+      render: (m) => <StatusBadge status={m.movementType} />,
+    },
+    {
+      key: 'item',
+      header: 'Material / SKU',
+      render: (m) => m.rawMaterial?.name ?? m.product?.name ?? m.itemType,
+    },
+    {
+      key: 'loc',
+      header: 'Warehouse',
+      render: (m) => m.location?.name ?? 'Hub',
+    },
+    {
+      key: 'delta',
+      header: 'Qty Delta',
+      render: (m) => <strong className="mono">{m.quantityDelta}</strong>,
+    },
+  ];
+
+  const supplierColumns: Column<Supplier>[] = [
+    { key: 'code', header: 'Code', render: (s) => <strong className="mono">{s.code}</strong> },
+    { key: 'name', header: 'Supplier Name', render: (s) => s.name },
+    { key: 'contact', header: 'Contact Person', render: (s) => s.contactName ?? '—' },
+    { key: 'phone', header: 'Phone', render: (s) => s.phone ?? '—' },
+  ];
+
+  return (
+    <div>
+      <div className="page-head">
+        <div>
+          <span className="page-eyebrow">
+            <IconProcurement size={12} /> Supply Chain &amp; Inventory
+          </span>
+          <h1>Procurement &amp; Warehouse Stock</h1>
+          <p className="page-subtitle">
+            Monitor cluster raw material balances, replenish reorder alerts cleanly via POs, and log
+            GRN receipts.
+          </p>
+        </div>
+
+        <div className="page-actions">
+          <button type="button" className="btn btn-secondary" onClick={handleDownloadStockCsv}>
+            <IconDownload size={15} /> Stock CSV
+          </button>
+          {canWriteInv && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('movement');
+                }}
+              >
+                Adjust Stock
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('transfer');
+                }}
+              >
+                Transfer Hub
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-material');
+                }}
+              >
+                <IconPlus size={15} /> Material
+              </button>
+            </>
+          )}
+          {canWriteProc && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-supplier');
+                }}
+              >
+                <IconPlus size={15} /> Supplier
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDrawer('new-po');
+                }}
+              >
+                <IconPlus size={15} /> New Purchase Order
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      <div className="tabs">
+      <AlertBanner kind="error" message={error} />
+      <AlertBanner kind="success" message={feedback} />
+
+      <div className="kpi-grid">
+        <KpiCard
+          label="Estimated Stock Value"
+          tone="brand"
+          icon={<IconProcurement size={16} />}
+          value={formatInr(totalStockValue)}
+          sub={`${String(materials.length)} active raw materials tracked`}
+        />
+        <KpiCard
+          label="Reorder Alerts"
+          tone={alerts.length > 0 ? 'warning' : 'success'}
+          icon={<IconAlertTriangle size={16} />}
+          value={alerts.length}
+          sub={alerts.length > 0 ? 'Materials need PO replenishment' : 'All stock healthy'}
+        />
+        <KpiCard
+          label="Open Purchase Orders"
+          value={openPosCount}
+          sub={`${String(pos.length)} total POs across ${String(suppliers.length)} suppliers`}
+        />
+        <KpiCard
+          label="Stock Ledger Entries"
+          value={movements.length}
+          sub="Recent verified warehouse movements"
+        />
+      </div>
+
+      <div className="pill-tabs" role="tablist">
         <button
           type="button"
-          className={tab === 'stock' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'stock'}
+          className={`pill-tab ${tab === 'stock' ? 'active' : ''}`}
           onClick={() => {
             setTab('stock');
           }}
         >
-          Stock Overview
+          Live Warehouse Stock <span className="pill-count">{stockRows.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'alerts' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'alerts'}
+          className={`pill-tab ${tab === 'alerts' ? 'active' : ''}`}
           onClick={() => {
             setTab('alerts');
           }}
         >
-          Reorder Alerts
+          Reorder Alerts <span className="pill-count">{alerts.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'movements' ? 'active' : ''}
-          onClick={() => {
-            setTab('movements');
-          }}
-        >
-          Movement Ledger
-        </button>
-        <button
-          type="button"
-          className={tab === 'pos' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'pos'}
+          className={`pill-tab ${tab === 'pos' ? 'active' : ''}`}
           onClick={() => {
             setTab('pos');
           }}
         >
-          Purchase Orders ({pos.length})
+          Purchase Orders <span className="pill-count">{pos.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'materials' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'movements'}
+          className={`pill-tab ${tab === 'movements' ? 'active' : ''}`}
           onClick={() => {
-            setTab('materials');
+            setTab('movements');
           }}
         >
-          Raw Materials ({rawMaterials.length})
+          Movements <span className="pill-count">{movements.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'suppliers' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'suppliers'}
+          className={`pill-tab ${tab === 'suppliers' ? 'active' : ''}`}
           onClick={() => {
             setTab('suppliers');
           }}
         >
-          Suppliers ({suppliers.length})
+          Suppliers <span className="pill-count">{suppliers.length}</span>
         </button>
       </div>
 
-      <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
-
-      {tab === 'stock' && canWriteInventory && (
-        <form
-          className="card"
-          onSubmit={(e) => {
-            void handleStockAdjustment(e);
-          }}
-        >
-          <h3 style={{ marginTop: 0 }}>Post Raw Material Receipt / Opening Adjustment</h3>
-          <div className="form-grid">
-            <label className="field">
-              Raw Material *
-              <select
-                required
-                value={adjMaterialId}
+      <section className="panel">
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter procurement or stock records"
+                placeholder="Search SKU, raw material, PO#, or hub..."
+                value={searchTerm}
                 onChange={(e) => {
-                  setAdjMaterialId(e.target.value);
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+            {tab === 'pos' && (
+              <select
+                className="filter-select"
+                aria-label="Filter PO status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
                 }}
               >
-                <option value="">Select raw material...</option>
-                {rawMaterials.map((m) => (
+                <option value="ALL">All PO Statuses</option>
+                <option value="DRAFT">Draft</option>
+                <option value="ISSUED">Issued</option>
+                <option value="PARTIALLY_RECEIVED">Partially Received</option>
+                <option value="RECEIVED">Received</option>
+              </select>
+            )}
+          </div>
+          {tab === 'pos' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                downloadCsv(
+                  'kottravai-purchase-orders.csv',
+                  ['PO Number', 'Supplier', 'Date', 'Status', 'Total (INR)'],
+                  filteredPos.map((p) => [
+                    p.poNumber,
+                    p.supplier.name,
+                    p.orderDate.slice(0, 10),
+                    p.status,
+                    p.totalAmount,
+                  ]),
+                );
+              }}
+            >
+              <IconDownload size={14} /> POs CSV
+            </button>
+          )}
+        </div>
+
+        {tab === 'stock' && (
+          <DataTable
+            columns={stockColumns}
+            rows={enrichedStock}
+            rowKey={(r) => r.key}
+            loading={loading}
+            error={null}
+            emptyMessage="No warehouse inventory balances recorded yet."
+          />
+        )}
+        {tab === 'alerts' && (
+          <DataTable
+            columns={alertColumns}
+            rows={alerts}
+            rowKey={(a) => a.rawMaterialId}
+            loading={loading}
+            error={null}
+            emptyMessage="No raw materials are currently below reorder threshold."
+          />
+        )}
+        {tab === 'pos' && (
+          <DataTable
+            columns={poColumns}
+            rows={filteredPos}
+            rowKey={(p) => p.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No purchase orders match your filter."
+          />
+        )}
+        {tab === 'movements' && (
+          <DataTable
+            columns={movementColumns}
+            rows={movements}
+            rowKey={(m) => m.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No inventory movements recorded yet."
+          />
+        )}
+        {tab === 'suppliers' && (
+          <DataTable
+            columns={supplierColumns}
+            rows={suppliers}
+            rowKey={(s) => s.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No suppliers registered yet."
+          />
+        )}
+      </section>
+
+      {/* Drawer: New Purchase Order */}
+      <Drawer
+        open={drawer === 'new-po'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Raise Purchase Order"
+        subtitle="Order raw craft inputs from an approved supplier."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="new-po-form" className="btn" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Create Purchase Order'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="new-po-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreatePo(e);
+          }}
+        >
+          <div className="form-grid">
+            <div>
+              <label htmlFor="po-num">PO Reference</label>
+              <input
+                id="po-num"
+                className="mono"
+                required
+                value={poNumber}
+                onChange={(e) => {
+                  setPoNumber(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="po-exp">Expected Delivery</label>
+              <input
+                id="po-exp"
+                type="date"
+                value={poExpectedDate}
+                onChange={(e) => {
+                  setPoExpectedDate(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="po-sup">Supplier</label>
+            <select
+              id="po-sup"
+              required
+              value={poSupplierId}
+              onChange={(e) => {
+                setPoSupplierId(e.target.value);
+              }}
+            >
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="po-mat">Raw Material</label>
+              <select
+                id="po-mat"
+                required
+                value={poMaterialId}
+                onChange={(e) => {
+                  setPoMaterialId(e.target.value);
+                }}
+              >
+                {materials.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.sku} — {m.name} ({m.unitOfMeasure})
+                    {m.name} ({m.sku})
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="field">
-              Warehouse / Cluster Location *
-              <select
+            </div>
+            <div>
+              <label htmlFor="po-qty">Order Quantity</label>
+              <input
+                id="po-qty"
+                type="number"
+                step="0.01"
+                min="0.01"
                 required
-                value={adjLocationId}
+                value={poQty}
                 onChange={(e) => {
-                  setAdjLocationId(e.target.value);
+                  setPoQty(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Receive Goods (GRN) */}
+      <Drawer
+        open={drawer === 'grn'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Record Goods Receipt (GRN)"
+        subtitle="Receive supplier shipment directly into a cluster warehouse."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="grn-form" className="btn" disabled={submitting}>
+              {submitting ? 'Posting...' : 'Post GRN'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="grn-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreateGrn(e);
+          }}
+        >
+          <div>
+            <label htmlFor="grn-num">GRN Reference</label>
+            <input
+              id="grn-num"
+              className="mono"
+              required
+              value={grnReceiptNum}
+              onChange={(e) => {
+                setGrnReceiptNum(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label htmlFor="grn-po">Purchase Order</label>
+            <select
+              id="grn-po"
+              required
+              value={grnPoId}
+              onChange={(e) => {
+                setGrnPoId(e.target.value);
+                const found = pos.find((p) => p.id === e.target.value);
+                if (found?.items[0]) setGrnPoItemId(found.items[0].id);
+              }}
+            >
+              {pos.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.poNumber} — {p.supplier.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {selectedGrnPo && (
+            <div>
+              <label htmlFor="grn-item">PO Line Material</label>
+              <select
+                id="grn-item"
+                required
+                value={grnPoItemId}
+                onChange={(e) => {
+                  setGrnPoItemId(e.target.value);
                 }}
               >
-                <option value="">Select location...</option>
+                {selectedGrnPo.items.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.rawMaterial.name} (Ordered {item.orderedQuantity}, Recv{' '}
+                    {item.receivedQuantity})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="form-grid">
+            <div>
+              <label htmlFor="grn-loc">Receiving Warehouse</label>
+              <select
+                id="grn-loc"
+                required
+                value={grnLocationId}
+                onChange={(e) => {
+                  setGrnLocationId(e.target.value);
+                }}
+              >
                 {locations.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.code} — {l.name}
+                    {l.name} ({l.code})
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="field">
-              Movement Type *
-              <select
-                value={adjType}
-                onChange={(e) => {
-                  setAdjType(e.target.value as 'RECEIPT' | 'ADJUSTMENT');
-                }}
-              >
-                <option value="ADJUSTMENT">ADJUSTMENT (+ or -)</option>
-                <option value="RECEIPT">RECEIPT (+)</option>
-              </select>
-            </label>
-            <label className="field">
-              Quantity Delta *
+            </div>
+            <div>
+              <label htmlFor="grn-qty">Received Quantity</label>
               <input
+                id="grn-qty"
                 type="number"
-                step="0.001"
+                step="0.01"
+                min="0.01"
                 required
-                placeholder="e.g. 25 or -5"
-                value={adjDelta}
+                value={grnQty}
                 onChange={(e) => {
-                  setAdjDelta(e.target.value);
+                  setGrnQty(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Notes
-              <input
-                placeholder="Cycle count or adjustment reason"
-                value={adjNotes}
-                onChange={(e) => {
-                  setAdjNotes(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn" disabled={!adjMaterialId || !adjLocationId}>
-            Post Movement
-          </button>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'pos' && canWriteProcurement && (
-        <div className="grid-two">
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleCreatePurchaseOrder(e);
-            }}
-          >
-            <h3 style={{ marginTop: 0 }}>New Purchase Order</h3>
-            <div className="form-grid">
-              <label className="field">
-                PO Number *
-                <input
-                  required
-                  value={poNumber}
-                  onChange={(e) => {
-                    setPoNumber(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Supplier *
-                <select
-                  required
-                  value={poSupplierId}
-                  onChange={(e) => {
-                    setPoSupplierId(e.target.value);
-                  }}
-                >
-                  <option value="">Select supplier...</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} — {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Raw Material *
-                <select
-                  required
-                  value={poMaterialId}
-                  onChange={(e) => {
-                    const mat = materialMap.get(e.target.value);
-                    setPoMaterialId(e.target.value);
-                    if (mat) setPoUnitCost(mat.standardUnitCost);
-                  }}
-                >
-                  <option value="">Select material...</option>
-                  {rawMaterials.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.sku} — {m.name} ({m.unitOfMeasure})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Ordered Qty *
-                <input
-                  type="number"
-                  min="0.001"
-                  step="0.001"
-                  required
-                  value={poQty}
-                  onChange={(e) => {
-                    setPoQty(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Unit Cost (INR)
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={poUnitCost}
-                  onChange={(e) => {
-                    setPoUnitCost(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Expected Delivery Date
-                <input
-                  type="date"
-                  value={poExpectedDate}
-                  onChange={(e) => {
-                    setPoExpectedDate(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Notes
-                <input
-                  value={poNotes}
-                  onChange={(e) => {
-                    setPoNotes(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-            <button type="submit" className="btn" disabled={!poSupplierId || !poMaterialId}>
-              Create Purchase Order
-            </button>
-          </form>
-
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleRecordGoodsReceipt(e);
-            }}
-          >
-            <h3 style={{ marginTop: 0 }}>Record Goods Receipt (GRN)</h3>
-            <div className="form-grid">
-              <label className="field">
-                Receipt # *
-                <input
-                  required
-                  value={grnNumber}
-                  onChange={(e) => {
-                    setGrnNumber(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Issued Purchase Order *
-                <select
-                  required
-                  value={grnPoId}
-                  onChange={(e) => {
-                    handleSelectGrnPo(e.target.value);
-                  }}
-                >
-                  <option value="">Select open PO...</option>
-                  {receivablePos.map((po) => (
-                    <option key={po.id} value={po.id}>
-                      {po.poNumber} — {po.supplier.name} ({po.status})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                PO Line Item *
-                <select
-                  required
-                  value={grnPoItemId}
-                  onChange={(e) => {
-                    setGrnPoItemId(e.target.value);
-                    const li = selectedGrnPo?.items?.find((i) => i.id === e.target.value);
-                    if (li) setGrnQty(li.orderedQuantity);
-                  }}
-                  disabled={!selectedGrnPo}
-                >
-                  <option value="">Select PO item...</option>
-                  {(selectedGrnPo?.items ?? []).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.rawMaterial?.sku ?? ''} {item.rawMaterial?.name ?? item.rawMaterialId}{' '}
-                      (Ordered: {item.orderedQuantity})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Receiving Location *
-                <select
-                  required
-                  value={grnLocationId}
-                  onChange={(e) => {
-                    setGrnLocationId(e.target.value);
-                  }}
-                >
-                  <option value="">Select location...</option>
-                  {locations.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.code} — {l.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Received Qty *
-                <input
-                  type="number"
-                  min="0.001"
-                  step="0.001"
-                  required
-                  value={grnQty}
-                  onChange={(e) => {
-                    setGrnQty(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
+      {/* Drawer: Stock Adjustment */}
+      <Drawer
+        open={drawer === 'movement'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Post Inventory Movement"
+        subtitle="Record manual warehouse adjustment, opening stock receipt, or issue."
+        footer={
+          <>
             <button
-              type="submit"
-              className="btn"
-              disabled={!grnPoId || !grnPoItemId || !grnLocationId}
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
             >
-              Record Goods Receipt
+              Cancel
             </button>
-          </form>
-        </div>
-      )}
-
-      {tab === 'materials' && canWriteInventory && (
+            <button type="submit" form="mov-form" className="btn" disabled={submitting}>
+              {submitting ? 'Recording...' : 'Post Movement'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="mov-form"
+          className="form-stack"
           onSubmit={(e) => {
-            void handleCreateMaterial(e);
+            void handleRecordMovement(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>New Raw Material</h3>
+          <div>
+            <label htmlFor="mv-type">Movement Type</label>
+            <select
+              id="mv-type"
+              value={movType}
+              onChange={(e) => {
+                setMovType(e.target.value as 'RECEIPT' | 'ISSUE' | 'ADJUSTMENT');
+              }}
+            >
+              <option value="RECEIPT">RECEIPT (Positive)</option>
+              <option value="ISSUE">ISSUE (Negative)</option>
+              <option value="ADJUSTMENT">ADJUSTMENT (+/-)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mv-mat">Raw Material</label>
+            <select
+              id="mv-mat"
+              required
+              value={movMaterialId}
+              onChange={(e) => {
+                setMovMaterialId(e.target.value);
+              }}
+            >
+              {materials.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.sku})
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="form-grid">
-            <label className="field">
-              SKU *
-              <input
+            <div>
+              <label htmlFor="mv-loc">Warehouse Location</label>
+              <select
+                id="mv-loc"
                 required
-                placeholder="RM-SILK-01"
-                value={rmSku}
+                value={movLocationId}
                 onChange={(e) => {
-                  setRmSku(e.target.value);
+                  setMovLocationId(e.target.value);
                 }}
-              />
-            </label>
-            <label className="field">
-              Material Name *
+              >
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name} ({l.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="mv-delta">Quantity Delta</label>
               <input
-                required
-                value={rmName}
-                onChange={(e) => {
-                  setRmName(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Unit *
-              <input
-                required
-                value={rmUom}
-                onChange={(e) => {
-                  setRmUom(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Standard Unit Cost (INR) *
-              <input
+                id="mv-delta"
                 type="number"
-                min="0.01"
                 step="0.01"
                 required
-                value={rmCost}
+                value={movQtyDelta}
                 onChange={(e) => {
-                  setRmCost(e.target.value);
+                  setMovQtyDelta(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Reorder Threshold
-              <input
-                type="number"
-                min="0"
-                step="0.001"
-                value={rmThreshold}
-                onChange={(e) => {
-                  setRmThreshold(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn">
-            Save Raw Material
-          </button>
+          <div>
+            <label htmlFor="mv-notes">Audit Reason</label>
+            <input
+              id="mv-notes"
+              value={movNotes}
+              onChange={(e) => {
+                setMovNotes(e.target.value);
+              }}
+              placeholder="Physical cycle count variance or spoilage adjustment"
+            />
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'suppliers' && canWriteProcurement && (
+      {/* Drawer: Inter-hub Transfer */}
+      <Drawer
+        open={drawer === 'transfer'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Transfer Stock Between Hubs"
+        subtitle="Atomic serializable transfer between rural manufacturing warehouses."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="tr-form" className="btn" disabled={submitting}>
+              {submitting ? 'Transferring...' : 'Execute Transfer'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="tr-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleTransfer(e);
+          }}
+        >
+          <div>
+            <label htmlFor="tr-mat">Raw Material</label>
+            <select
+              id="tr-mat"
+              required
+              value={trMaterialId}
+              onChange={(e) => {
+                setTrMaterialId(e.target.value);
+              }}
+            >
+              {materials.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.sku})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="tr-from">From Warehouse</label>
+              <select
+                id="tr-from"
+                required
+                value={trFromLocId}
+                onChange={(e) => {
+                  setTrFromLocId(e.target.value);
+                }}
+              >
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="tr-to">To Warehouse</label>
+              <select
+                id="tr-to"
+                required
+                value={trToLocId}
+                onChange={(e) => {
+                  setTrToLocId(e.target.value);
+                }}
+              >
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="tr-qty">Transfer Quantity</label>
+            <input
+              id="tr-qty"
+              type="number"
+              step="0.01"
+              min="0.01"
+              required
+              value={trQty}
+              onChange={(e) => {
+                setTrQty(e.target.value);
+              }}
+            />
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Add Supplier */}
+      <Drawer
+        open={drawer === 'new-supplier'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Register Material Supplier"
+        subtitle="Onboard rural agricultural fiber, clay, or packaging vendor."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="sup-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Supplier'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="sup-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateSupplier(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>New Supplier</h3>
           <div className="form-grid">
-            <label className="field">
-              Code *
+            <div>
+              <label htmlFor="s-code">Supplier Code</label>
               <input
+                id="s-code"
+                className="mono"
                 required
                 value={supCode}
                 onChange={(e) => {
                   setSupCode(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Supplier Name *
+            </div>
+            <div>
+              <label htmlFor="s-name">Vendor Name</label>
               <input
+                id="s-name"
                 required
                 value={supName}
                 onChange={(e) => {
                   setSupName(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Contact Person
+            </div>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="s-contact">Contact Name</label>
               <input
+                id="s-contact"
                 value={supContact}
                 onChange={(e) => {
                   setSupContact(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Phone
+            </div>
+            <div>
+              <label htmlFor="s-phone">Phone</label>
               <input
+                id="s-phone"
                 value={supPhone}
                 onChange={(e) => {
                   setSupPhone(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Address
+            </div>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Add Raw Material */}
+      <Drawer
+        open={drawer === 'new-material'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Add Raw Craft Material"
+        subtitle="Define SKU, unit of measure, cost & reorder threshold."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="mat-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Raw Material'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="mat-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreateMaterial(e);
+          }}
+        >
+          <div className="form-grid">
+            <div>
+              <label htmlFor="m-sku">SKU</label>
               <input
-                value={supAddress}
+                id="m-sku"
+                className="mono"
+                required
+                value={matSku}
                 onChange={(e) => {
-                  setSupAddress(e.target.value);
+                  setMatSku(e.target.value);
                 }}
               />
-            </label>
-          </div>
-          <button type="submit" className="btn">
-            Create Supplier
-          </button>
-        </form>
-      )}
-
-      <div className="card">
-        {tab === 'stock' && (
-          <>
-            <div className="card-header-row">
-              <h2>Derived Stock Overview</h2>
-              <label className="field" style={{ minWidth: '180px' }}>
-                Filter Item Type
-                <select
-                  value={stockTypeFilter}
-                  onChange={(e) => {
-                    setStockTypeFilter(e.target.value);
-                  }}
-                >
-                  <option value="">All Item Types</option>
-                  <option value="RAW_MATERIAL">RAW_MATERIAL</option>
-                  <option value="FINISHED_PRODUCT">FINISHED_PRODUCT</option>
-                </select>
-              </label>
             </div>
-            <DataTable
-              columns={[
-                { key: 'type', header: 'Type', render: (r) => <StatusBadge status={r.itemType} /> },
-                { key: 'sku', header: 'SKU', render: (r) => <strong>{r.sku}</strong> },
-                { key: 'name', header: 'Item Name', render: (r) => r.itemName },
-                { key: 'loc', header: 'Location', render: (r) => r.locationName },
-                {
-                  key: 'qty',
-                  header: 'On-Hand',
-                  render: (r) => (
-                    <strong>
-                      {r.onHandQuantity} {r.unit}
-                    </strong>
-                  ),
-                },
-                {
-                  key: 'health',
-                  header: 'Health',
-                  render: (r) => <StatusBadge status={r.health} />,
-                },
-              ]}
-              rows={enrichedStock}
-              rowKey={(r) => `${r.locationId}-${r.rawMaterialId ?? r.productId ?? ''}`}
-              loading={loading}
-              error={null}
+            <div>
+              <label htmlFor="m-uom">Unit</label>
+              <input
+                id="m-uom"
+                required
+                value={matUom}
+                onChange={(e) => {
+                  setMatUom(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="m-name">Material Name</label>
+            <input
+              id="m-name"
+              required
+              value={matName}
+              onChange={(e) => {
+                setMatName(e.target.value);
+              }}
+              placeholder="e.g., Seasoned Coconut Half-Shells"
             />
-          </>
-        )}
-
-        {tab === 'alerts' && (
-          <DataTable
-            columns={[
-              { key: 'sku', header: 'SKU', render: (r) => <strong>{r.sku}</strong> },
-              { key: 'name', header: 'Raw Material', render: (r) => r.name },
-              {
-                key: 'onHand',
-                header: 'On Hand',
-                render: (r) => `${String(r.onHand)} ${r.unitOfMeasure}`,
-              },
-              {
-                key: 'threshold',
-                header: 'Threshold',
-                render: (r) => `${String(r.reorderThreshold)} ${r.unitOfMeasure}`,
-              },
-              {
-                key: 'shortfall',
-                header: 'Shortfall',
-                render: (r) => (
-                  <strong style={{ color: 'var(--danger)' }}>
-                    {String(r.shortfall)} {r.unitOfMeasure}
-                  </strong>
-                ),
-              },
-              ...(canWriteProcurement
-                ? [
-                    {
-                      key: 'action',
-                      header: 'Action',
-                      render: (r: ReorderAlertRow) => (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            handleDraftPoFromAlert(r);
-                          }}
-                        >
-                          Draft Replenishment PO
-                        </button>
-                      ),
-                    },
-                  ]
-                : []),
-            ]}
-            rows={reorderAlerts}
-            rowKey={(r) => r.rawMaterialId}
-            loading={loading}
-            error={null}
-            emptyMessage="No raw materials are currently below their reorder threshold."
-          />
-        )}
-
-        {tab === 'movements' && (
-          <DataTable
-            columns={[
-              { key: 'date', header: 'Date', render: (r) => r.occurredAt.slice(0, 10) },
-              {
-                key: 'type',
-                header: 'Movement',
-                render: (r) => <StatusBadge status={r.movementType} />,
-              },
-              {
-                key: 'item',
-                header: 'Item',
-                render: (r) =>
-                  r.rawMaterial
-                    ? `${r.rawMaterial.sku} — ${r.rawMaterial.name}`
-                    : r.product
-                      ? `${r.product.sku} — ${r.product.name}`
-                      : r.itemType,
-              },
-              { key: 'loc', header: 'Location', render: (r) => r.location.name },
-              { key: 'delta', header: 'Delta', render: (r) => <strong>{r.quantityDelta}</strong> },
-              { key: 'notes', header: 'Notes', render: (r) => r.notes ?? '-' },
-            ]}
-            rows={movements}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-
-        {tab === 'pos' && (
-          <DataTable
-            columns={[
-              { key: 'po', header: 'PO #', render: (r) => <strong>{r.poNumber}</strong> },
-              { key: 'sup', header: 'Supplier', render: (r) => r.supplier.name },
-              {
-                key: 'exp',
-                header: 'Expected Date',
-                render: (r) => (r.expectedDate ? r.expectedDate.slice(0, 10) : '-'),
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-              { key: 'total', header: 'Total', render: (r) => formatInr(r.totalAmount) },
-              ...(canWriteProcurement
-                ? [
-                    {
-                      key: 'actions',
-                      header: 'Actions',
-                      render: (r: PurchaseOrder) =>
-                        r.status === 'DRAFT' ? (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              void handleIssuePo(r.id);
-                            }}
-                          >
-                            Issue PO
-                          </button>
-                        ) : (
-                          '-'
-                        ),
-                    },
-                  ]
-                : []),
-            ]}
-            rows={pos}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-
-        {tab === 'materials' && (
-          <DataTable
-            columns={[
-              { key: 'sku', header: 'SKU', render: (r) => <strong>{r.sku}</strong> },
-              { key: 'name', header: 'Raw Material', render: (r) => r.name },
-              { key: 'uom', header: 'Unit', render: (r) => r.unitOfMeasure },
-              {
-                key: 'cost',
-                header: 'Std Unit Cost',
-                render: (r) => formatInr(r.standardUnitCost),
-              },
-              {
-                key: 'thresh',
-                header: 'Reorder Threshold',
-                render: (r) => r.reorderThreshold ?? 'Not set',
-              },
-            ]}
-            rows={rawMaterials}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-
-        {tab === 'suppliers' && (
-          <DataTable
-            columns={[
-              { key: 'code', header: 'Code', render: (r) => <strong>{r.code}</strong> },
-              { key: 'name', header: 'Supplier Name', render: (r) => r.name },
-              { key: 'contact', header: 'Contact', render: (r) => r.contactName ?? '-' },
-              { key: 'phone', header: 'Phone', render: (r) => r.phone ?? '-' },
-              { key: 'addr', header: 'Address', render: (r) => r.address ?? '-' },
-            ]}
-            rows={suppliers}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-      </div>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="m-cost">Standard Cost (INR)</label>
+              <input
+                id="m-cost"
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={matCost}
+                onChange={(e) => {
+                  setMatCost(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="m-thresh">Reorder Alert Threshold</label>
+              <input
+                id="m-thresh"
+                type="number"
+                step="0.01"
+                min="0"
+                value={matThreshold}
+                onChange={(e) => {
+                  setMatThreshold(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+        </form>
+      </Drawer>
     </div>
   );
 }

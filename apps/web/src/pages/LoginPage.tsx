@@ -1,9 +1,18 @@
-import { useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useState } from 'react';
 import { ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
+import {
+  BrandMark,
+  IconArrowRight,
+  IconChevronLeft,
+  IconEye,
+  IconEyeOff,
+  IconShield,
+  IconSparkles,
+} from '../components/ui/Icons.tsx';
 
-export function LoginPage({ onBackToLanding }: { onBackToLanding?: () => void }) {
+export function LoginPage({ onBack }: { onBack?: () => void }) {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -11,124 +20,186 @@ export function LoginPage({ onBackToLanding }: { onBackToLanding?: () => void })
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSubmit(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
-    if (!email.trim() || !password) {
-      setError('Email and password are required.');
-      return;
-    }
+  async function handleSubmit(event: SyntheticEvent): Promise<void> {
+    event.preventDefault();
     setSubmitting(true);
     setError(null);
     try {
       await login(email.trim(), password);
     } catch (err: unknown) {
-      const msg =
-        err instanceof ApiClientError ? err.message : 'Unable to sign in. Please try again.';
-      setError(msg);
+      if (err instanceof ApiClientError) {
+        setError(err.message);
+      } else {
+        setError('Unable to sign in. Please try again.');
+      }
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <main className="login-shell">
-      <section className="login-aside">
-        <div>
-          {onBackToLanding && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              style={{ marginBottom: '2rem' }}
-              onClick={onBackToLanding}
-            >
-              ← Back to Platform Overview
-            </button>
-          )}
-          <h1>Kottravai Rural Manufacturing ERP</h1>
-          <p style={{ color: '#e6d6ca', maxWidth: '46ch' }}>
-            Central command console for sales orders, BOM material planning, cluster manufacturing,
-            quality inspection, artisan payroll, and grounded AI analytics.
-          </p>
-          <ul>
-            <li>Role-based least-privilege access across 7 operational roles</li>
-            <li>Fail-closed cluster scoping for coordinators and field managers</li>
-            <li>Authoritative movement ledger preventing negative stock</li>
-            <li>Read-only Kottravai AI copilot with verified source references</li>
-          </ul>
-        </div>
-        <div style={{ fontSize: '0.82rem', color: '#cbb8ac' }}>
-          Kottravai Craft Supply Chain • Production Console
-        </div>
-      </section>
-
-      <section className="login-main">
-        <div className="login-card">
-          <div className="brand-mark" style={{ marginBottom: '1.25rem' }}>
-            <div className="brand-emblem" aria-hidden="true">
-              K
-            </div>
-            <div>
-              <strong style={{ display: 'block', fontSize: '1.1rem' }}>Workspace Sign In</strong>
-              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                Use your organizational ERP credentials
-              </span>
-            </div>
+    <div className="auth-split">
+      <aside className="auth-showcase" aria-label="Kottravai Brand Narrative">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <BrandMark size={36} />
+          <div>
+            <strong style={{ display: 'block', fontSize: '1.05rem', color: '#ffffff' }}>
+              Kottravai Craft OS
+            </strong>
+            <span style={{ fontSize: '0.78rem', color: '#b9ada2' }}>
+              Rural Manufacturing Enterprise Portal
+            </span>
           </div>
+        </div>
 
-          <AlertBanner kind="error" message={error} />
-
-          <form
-            onSubmit={(e) => {
-              void handleSubmit(e);
+        <div className="auth-showcase-copy">
+          <span
+            className="lp-eyebrow"
+            style={{
+              background: 'rgba(255,255,255,0.1)',
+              borderColor: 'rgba(255,255,255,0.18)',
+              color: '#F4C977',
             }}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-              <label className="field">
-                Work Email
+            <IconSparkles size={13} /> Tamil Nadu Craft Clusters
+          </span>
+          <h1>Every Artisan Stitch, Batch Inspection &amp; Dispatch — Unified.</h1>
+          <p>
+            Coordinating Mathalampaarai coconut shell workshops, Surandai terracotta artisans, and
+            Sankarankovil banana fiber hubs under real-time cluster-isolated governance.
+          </p>
+        </div>
+
+        <div>
+          <div className="auth-metrics-mini">
+            <div className="auth-metric-box">
+              <strong>Cluster-Safe</strong>
+              <span>Strict tenant isolation by assigned workshop</span>
+            </div>
+            <div className="auth-metric-box">
+              <strong>BOM Checked</strong>
+              <span>Instant material shortage &amp; margin analysis</span>
+            </div>
+            <div className="auth-metric-box">
+              <strong>AI Grounded</strong>
+              <span>16 read-only tools backed by PostgreSQL</span>
+            </div>
+          </div>
+          <p
+            style={{
+              margin: '1.25rem 0 0',
+              fontSize: '0.76rem',
+              color: '#9e9288',
+              letterSpacing: '0.04em',
+            }}
+          >
+            TENKASI · MATHALAMPAARAI · SURANDAI · SANKARANKOVIL
+          </p>
+        </div>
+      </aside>
+
+      <main className="auth-form-pane">
+        <div style={{ width: '100%', maxWidth: 430 }}>
+          {onBack && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onBack}
+              style={{ marginBottom: '0.9rem', paddingLeft: '0.35rem' }}
+            >
+              <IconChevronLeft size={15} /> Back to Kottravai Overview
+            </button>
+          )}
+
+          <div className="auth-card">
+            <div style={{ marginBottom: '1.35rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800 }}>
+                Sign in to Workspace
+              </h2>
+              <p className="muted" style={{ margin: '0.3rem 0 0', fontSize: '0.88rem' }}>
+                Use your assigned Kottravai organizational email and password.
+              </p>
+            </div>
+
+            <AlertBanner kind="error" message={error} />
+
+            <form
+              className="form-stack"
+              onSubmit={(e) => {
+                void handleSubmit(e);
+              }}
+            >
+              <div>
+                <label htmlFor="login-email">Work Email</label>
                 <input
+                  id="login-email"
                   type="email"
+                  autoComplete="email"
                   required
-                  autoComplete="username"
-                  placeholder="name@kottravai.com"
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
                   }}
+                  placeholder="coordinator@kottravai.com"
                 />
-              </label>
+              </div>
 
-              <label className="field">
-                Password
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div>
+                <label htmlFor="login-password">Password</label>
+                <div className="password-input-wrap">
                   <input
+                    id="login-password"
                     type={showPassword ? 'text' : 'password'}
-                    required
-                    style={{ flex: 1 }}
                     autoComplete="current-password"
+                    required
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
                     }}
+                    placeholder="Enter your password"
                   />
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="password-toggle-btn"
                     onClick={() => {
                       setShowPassword((prev) => !prev);
                     }}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
-                    {showPassword ? 'Hide' : 'Show'}
+                    {showPassword ? <IconEyeOff size={16} /> : <IconEye size={16} />}
                   </button>
                 </div>
-              </label>
+              </div>
 
-              <button type="submit" className="btn" disabled={submitting}>
-                {submitting ? 'Signing in...' : 'Sign In to Workspace'}
+              <button
+                type="submit"
+                className="btn btn-lg"
+                disabled={submitting}
+                style={{ marginTop: '0.25rem', width: '100%' }}
+              >
+                {submitting ? 'Authenticating...' : 'Sign In to Kottravai ERP'}
+                {!submitting && <IconArrowRight size={16} />}
               </button>
+            </form>
+
+            <div
+              style={{
+                marginTop: '1.35rem',
+                paddingTop: '1rem',
+                borderTop: '1px solid var(--border)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                fontSize: '0.78rem',
+                color: 'var(--muted)',
+              }}
+            >
+              <IconShield size={15} color="var(--emerald)" />
+              <span>Protected by role-based access control &amp; HTTP-only session refresh.</span>
             </div>
-          </form>
+          </div>
         </div>
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }

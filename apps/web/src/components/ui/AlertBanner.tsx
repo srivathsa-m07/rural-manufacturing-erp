@@ -1,3 +1,5 @@
+import { IconAlertTriangle, IconCheck } from './Icons.tsx';
+
 export function AlertBanner({
   kind,
   message,
@@ -8,7 +10,8 @@ export function AlertBanner({
   if (!message) return null;
   return (
     <div role="alert" className={kind === 'error' ? 'alert-error' : 'alert-success'}>
-      {message}
+      {kind === 'error' ? <IconAlertTriangle size={17} /> : <IconCheck size={17} />}
+      <span>{message}</span>
     </div>
   );
 }

@@ -1,33 +1,64 @@
-export function StatusBadge({ status }: { status: string }) {
-  const upper = status.toUpperCase();
-  const variant =
-    upper === 'FAILED' ||
-    upper === 'CANCELLED' ||
-    upper === 'ABSENT' ||
-    upper === 'OVERDUE' ||
-    upper === 'LOW STOCK' ||
-    upper === 'SHORTAGE'
-      ? 'danger'
-      : upper === 'HOLD' ||
-          upper === 'REWORK' ||
-          upper === 'PENDING' ||
-          upper === 'DRAFT' ||
-          upper === 'HALF_DAY' ||
-          upper === 'PARTIALLY_RECEIVED'
-        ? 'warning'
-        : upper === 'PASSED' ||
-            upper === 'ACTIVE' ||
-            upper === 'DELIVERED' ||
-            upper === 'FULFILLED' ||
-            upper === 'COMPLETED' ||
-            upper === 'PROCESSED' ||
-            upper === 'PAID' ||
-            upper === 'RECEIVED' ||
-            upper === 'APPROVED' ||
-            upper === 'PRESENT' ||
-            upper === 'HEALTHY'
-          ? 'success'
-          : '';
+const STATUS_TONE: Record<string, string> = {
+  // Neutral / Draft
+  DRAFT: 'neutral',
+  LEAVE: 'neutral',
+  HALF_DAY: 'info',
+  // Active Info / In Flow
+  PLANNED: 'info',
+  SCHEDULED: 'info',
+  CONFIRMED: 'info',
+  ISSUED: 'info',
+  SENT: 'info',
+  ASSIGNED: 'info',
+  IN_PROGRESS: 'info',
+  IN_PRODUCTION: 'info',
+  DISPATCHED: 'info',
+  RECEIPT: 'success',
+  ISSUE: 'warning',
+  ADJUSTMENT: 'info',
+  PER_UNIT: 'info',
+  PER_HOUR: 'info',
+  PER_DAY: 'info',
+  UPDATE: 'info',
+  STATUS_CHANGE: 'info',
+  CREATE: 'success',
+  // Warning / Pending / Hold / Rework
+  PENDING: 'warning',
+  PARTIALLY_RECEIVED: 'warning',
+  REWORK_REQUIRED: 'warning',
+  REWORK: 'warning',
+  HOLD: 'warning',
+  ON_HOLD: 'warning',
+  ABSENT: 'warning',
+  SUSPENDED: 'warning',
+  // Success
+  ACTIVE: 'success',
+  APPROVED: 'success',
+  COMPLETED: 'success',
+  FULFILLED: 'success',
+  DELIVERED: 'success',
+  PASSED: 'success',
+  RECEIVED: 'success',
+  PAID: 'success',
+  PROCESSED: 'success',
+  PRESENT: 'success',
+  RESOLVED: 'success',
+  // Danger
+  FAILED: 'danger',
+  CANCELLED: 'danger',
+  INACTIVE: 'danger',
+  OPEN: 'warning',
+};
 
-  return <span className={`badge ${variant}`.trim()}>{status}</span>;
+export function StatusBadge({ status }: { status: string }) {
+  const normalized = status.toUpperCase();
+  const tone = STATUS_TONE[normalized] ?? 'neutral';
+  const label = normalized.replaceAll('_', ' ');
+
+  return (
+    <span className={`badge badge-${tone}`}>
+      <span className="badge-dot" aria-hidden="true" />
+      {label}
+    </span>
+  );
 }

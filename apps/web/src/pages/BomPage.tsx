@@ -1,21 +1,23 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
-import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { downloadCsv, formatInr } from '../components/ui/csvExport.ts';
-import type { NavSection } from '../layout/AppShell.tsx';
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import { IconBom, IconDownload, IconPlus, IconSearch } from '../components/ui/Icons.tsx';
+import { KpiCard } from '../components/ui/KpiCard.tsx';
+import { HorizontalBarList } from '../components/ui/StatCharts.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 
-interface BomProductOption {
+interface ProductOpt {
   id: string;
   sku: string;
   name: string;
   standardUnitPrice: string;
-  unitOfMeasure: string;
 }
 
-interface BomMaterialOption {
+interface RawMaterialOpt {
   id: string;
   sku: string;
   name: string;
@@ -29,11 +31,17 @@ interface BomItemRow {
   rawMaterialId: string;
   quantityPerUnit: string;
   wastagePercent: string;
-  product: BomProductOption;
-  rawMaterial: BomMaterialOption;
+  product: { id: string; sku: string; name: string; standardUnitPrice: string };
+  rawMaterial: {
+    id: string;
+    sku: string;
+    name: string;
+    unitOfMeasure: string;
+    standardUnitCost: string;
+  };
 }
 
-interface RequirementRow {
+interface BomRequirementRow {
   rawMaterialId: string;
   sku: string;
   name: string;
@@ -43,93 +51,87 @@ interface RequirementRow {
   shortageQuantity: string;
 }
 
-export function BomPage({ onNavigate }: { onNavigate?: (section: NavSection) => void } = {}) {
+export function BomPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('production:write');
-  const canReadOrders = hasPermission('orders:read');
-  const canReadInventory = hasPermission('inventory:read');
 
-  const [items, setItems] = useState<BomItemRow[]>([]);
-  const [products, setProducts] = useState<BomProductOption[]>([]);
-  const [materials, setMaterials] = useState<BomMaterialOption[]>([]);
-  const [requirements, setRequirements] = useState<RequirementRow[]>([]);
+  const [bomItems, setBomItems] = useState<BomItemRow[]>([]);
+  const [products, setProducts] = useState<ProductOpt[]>([]);
+  const [materials, setMaterials] = useState<RawMaterialOpt[]>([]);
+  const [requirements, setRequirements] = useState<BomRequirementRow[]>([]);
+
   const [loading, setLoading] = useState(true);
+  const [simLoading, setSimLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const [productId, setProductId] = useState('');
-  const [rawMaterialId, setRawMaterialId] = useState('');
-  const [quantityPerUnit, setQuantityPerUnit] = useState('');
-  const [wastagePercent, setWastagePercent] = useState('5');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [simProductId, setSimProductId] = useState('');
+  const [simQty, setSimQty] = useState('100');
 
-  const [calcProductId, setCalcProductId] = useState('');
-  const [calcQty, setCalcQty] = useState('25');
+  // Add BOM Line drawer form
+  const [addProdId, setAddProdId] = useState('');
+  const [addMatId, setAddMatId] = useState('');
+  const [addQtyPerUnit, setAddQtyPerUnit] = useState('1.5');
+  const [addWastage, setAddWastage] = useState('5');
 
-  const fetchBomBundle = useCallback(async () => {
-    const bomRes = await apiRequest<BomItemRow[]>('/api/v1/bom');
-    const prodMap = new Map<string, BomProductOption>();
-    const matMap = new Map<string, BomMaterialOption>();
-    for (const b of bomRes.data) {
-      prodMap.set(b.product.id, b.product);
-      matMap.set(b.rawMaterial.id, b.rawMaterial);
-    }
-
-    if (canReadOrders) {
-      const prodRes = await apiRequest<BomProductOption[]>('/api/v1/products?page=1&pageSize=100');
-      for (const p of prodRes.data) prodMap.set(p.id, p);
-    }
-    if (canReadInventory) {
-      const matRes = await apiRequest<BomMaterialOption[]>('/api/v1/inventory/raw-materials');
-      for (const m of matRes.data) matMap.set(m.id, m);
-    }
-
+  const fetchAll = useCallback(async () => {
+    const [bomRes, prodRes, matRes] = await Promise.all([
+      apiRequest<BomItemRow[]>('/api/v1/bom'),
+      apiRequest<ProductOpt[]>('/api/v1/products?pageSize=100').catch(() => ({
+        data: [] as ProductOpt[],
+      })),
+      apiRequest<RawMaterialOpt[]>('/api/v1/inventory/raw-materials').catch(() => ({
+        data: [] as RawMaterialOpt[],
+      })),
+    ]);
     return {
-      items: bomRes.data,
-      prodList: Array.from(prodMap.values()),
-      matList: Array.from(matMap.values()),
+      bomItems: bomRes.data,
+      products: prodRes.data,
+      materials: matRes.data,
     };
-  }, [canReadInventory, canReadOrders]);
-
-  const applyBomBundle = useCallback((bundle: Awaited<ReturnType<typeof fetchBomBundle>>) => {
-    setItems(bundle.items);
-    setProducts(bundle.prodList);
-    setMaterials(bundle.matList);
-    const firstProd = bundle.prodList[0];
-    if (firstProd) {
-      setProductId((prev) => prev || firstProd.id);
-      setCalcProductId((prev) => prev || firstProd.id);
-    }
-    const firstMat = bundle.matList[0];
-    if (firstMat) {
-      setRawMaterialId((prev) => prev || firstMat.id);
-    }
   }, []);
 
-  const loadBomData = useCallback(async () => {
+  const applyBundle = useCallback(
+    (bundle: { bomItems: BomItemRow[]; products: ProductOpt[]; materials: RawMaterialOpt[] }) => {
+      setBomItems(bundle.bomItems);
+      setProducts(bundle.products);
+      setMaterials(bundle.materials);
+
+      const firstProd = bundle.products[0]?.id ?? bundle.bomItems[0]?.productId ?? '';
+      setSimProductId((prev) => prev || firstProd);
+      setAddProdId((prev) => prev || firstProd);
+      setAddMatId((prev) => prev || bundle.materials[0]?.id || '');
+    },
+    [],
+  );
+
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const bundle = await fetchBomBundle();
-      applyBomBundle(bundle);
+      applyBundle(await fetchAll());
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load BOM items.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load BOM catalog.');
     } finally {
       setLoading(false);
     }
-  }, [applyBomBundle, fetchBomBundle]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
     async function run(): Promise<void> {
       try {
-        const bundle = await fetchBomBundle();
+        const bundle = await fetchAll();
         if (!cancelled) {
-          applyBomBundle(bundle);
+          applyBundle(bundle);
           setError(null);
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setError(err instanceof ApiClientError ? err.message : 'Failed to load BOM items.');
+          setError(err instanceof ApiClientError ? err.message : 'Failed to load BOM catalog.');
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -139,335 +141,458 @@ export function BomPage({ onNavigate }: { onNavigate?: (section: NavSection) => 
     return () => {
       cancelled = true;
     };
-  }, [applyBomBundle, fetchBomBundle]);
+  }, [applyBundle, fetchAll]);
 
-  async function handleCreateBom(e: SyntheticEvent): Promise<void> {
+  async function handleSimulate(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest('/api/v1/bom', {
-        method: 'POST',
-        body: JSON.stringify({ productId, rawMaterialId, quantityPerUnit, wastagePercent }),
-      });
-      setQuantityPerUnit('');
-      setSuccess('BOM component saved.');
-      await loadBomData();
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create BOM item.');
-    }
-  }
-
-  async function handleCalculate(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
+    if (!simProductId) return;
+    setSimLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<RequirementRow[]>(
-        `/api/v1/bom/requirements?productId=${encodeURIComponent(calcProductId)}&quantity=${encodeURIComponent(calcQty)}`,
+      const res = await apiRequest<BomRequirementRow[]>(
+        `/api/v1/bom/requirements?productId=${encodeURIComponent(simProductId)}&quantity=${encodeURIComponent(simQty)}`,
       );
       setRequirements(res.data);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to calculate requirements.');
+      setError(
+        err instanceof ApiClientError ? err.message : 'Failed to run BOM shortage calculation.',
+      );
+    } finally {
+      setSimLoading(false);
     }
   }
 
-  // Per-product unit cost & gross margin rollup
-  const costRollupByProduct = new Map<
+  async function handleCreateBomItem(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/bom', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId: addProdId,
+          rawMaterialId: addMatId,
+          quantityPerUnit: addQtyPerUnit,
+          wastagePercent: addWastage,
+        }),
+      });
+      setDrawerOpen(false);
+      setFeedback('BOM component recipe saved cleanly.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to add BOM rule.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // Unit cost roll-up per product
+  const costMap = new Map<
     string,
-    { product: BomProductOption; materialCost: number; linesCount: number }
+    { sku: string; name: string; sellingPrice: number; materialCost: number; lines: number }
   >();
-  for (const item of items) {
-    const qtyWithWaste = Number(item.quantityPerUnit) * (1 + Number(item.wastagePercent) / 100);
-    const lineCost = qtyWithWaste * Number(item.rawMaterial.standardUnitCost);
-    const existing = costRollupByProduct.get(item.product.id) ?? {
-      product: item.product,
+  for (const item of bomItems) {
+    const qty = Number(item.quantityPerUnit);
+    const wastage = 1 + Number(item.wastagePercent) / 100;
+    const unitCost = Number(item.rawMaterial.standardUnitCost);
+    const lineCost = qty * wastage * unitCost;
+    const existing = costMap.get(item.productId) ?? {
+      sku: item.product.sku,
+      name: item.product.name,
+      sellingPrice: Number(item.product.standardUnitPrice),
       materialCost: 0,
-      linesCount: 0,
+      lines: 0,
     };
     existing.materialCost += lineCost;
-    existing.linesCount += 1;
-    costRollupByProduct.set(item.product.id, existing);
+    existing.lines += 1;
+    costMap.set(item.productId, existing);
   }
-  const productMargins = Array.from(costRollupByProduct.values()).map((entry) => {
-    const sellPrice = Number(entry.product.standardUnitPrice);
-    const margin = sellPrice - entry.materialCost;
-    const marginPct = sellPrice > 0 ? Math.round((margin / sellPrice) * 100) : 0;
-    return { ...entry, sellPrice, margin, marginPct };
+  const marginRows = Array.from(costMap.values());
+
+  const marginBars = marginRows.map((m) => {
+    const grossMarginPct =
+      m.sellingPrice > 0
+        ? Math.round(((m.sellingPrice - m.materialCost) / m.sellingPrice) * 100)
+        : 0;
+    return {
+      label: m.name,
+      sublabel: `${m.sku} · Mat cost ${formatInr(m.materialCost)} vs ${formatInr(m.sellingPrice)}`,
+      valueLabel: `${String(grossMarginPct)}% Gross Margin`,
+      percent: grossMarginPct,
+      color: grossMarginPct >= 40 ? '#1d6b4a' : '#b67213',
+    };
   });
 
-  const hasShortage = requirements.some((r) => Number(r.shortageQuantity) > 0);
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredBom = bomItems.filter(
+    (b) =>
+      !normalizedSearch ||
+      b.product.name.toLowerCase().includes(normalizedSearch) ||
+      b.product.sku.toLowerCase().includes(normalizedSearch) ||
+      b.rawMaterial.name.toLowerCase().includes(normalizedSearch),
+  );
+
+  const bomColumns: Column<BomItemRow>[] = [
+    {
+      key: 'prod',
+      header: 'Finished Product',
+      render: (b) => (
+        <div>
+          <span className="cell-title">{b.product.name}</span>
+          <span className="cell-sub mono">{b.product.sku}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'mat',
+      header: 'Raw Material Input',
+      render: (b) => (
+        <div>
+          <span className="cell-title">{b.rawMaterial.name}</span>
+          <span className="cell-sub mono">{b.rawMaterial.sku}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'qty',
+      header: 'Qty / Unit',
+      render: (b) => (
+        <strong className="mono">
+          {b.quantityPerUnit} {b.rawMaterial.unitOfMeasure}
+        </strong>
+      ),
+    },
+    {
+      key: 'wastage',
+      header: 'Wastage Allowance',
+      render: (b) => <span className="mono">{b.wastagePercent}%</span>,
+    },
+    {
+      key: 'cost',
+      header: 'Est. Line Cost / Unit',
+      render: (b) => {
+        const c =
+          Number(b.quantityPerUnit) *
+          (1 + Number(b.wastagePercent) / 100) *
+          Number(b.rawMaterial.standardUnitCost);
+        return <strong className="mono">{formatInr(c)}</strong>;
+      },
+    },
+  ];
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-head">
         <div>
-          <h1>Bill of Materials & Unit Cost Planning</h1>
-          <p>
-            Configure product recipes with wastage rules, estimate per-unit gross margins, and check
-            real-time stock shortages before launching batches.
+          <span className="page-eyebrow">
+            <IconBom size={12} /> Engineering &amp; Unit Economics
+          </span>
+          <h1>Bill of Materials &amp; Costing</h1>
+          <p className="page-subtitle">
+            Analyze craft recipe material costs, gross margins, and simulate stock shortages before
+            batch launch.
           </p>
         </div>
+
         <div className="page-actions">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={items.length === 0}
+            className="btn btn-secondary"
             onClick={() => {
               downloadCsv(
-                'kottravai-bom.csv',
-                ['Product SKU', 'Product', 'Material SKU', 'Raw Material', 'Qty/Unit', 'Wastage %'],
-                items.map((i) => [
-                  i.product.sku,
-                  i.product.name,
-                  i.rawMaterial.sku,
-                  i.rawMaterial.name,
-                  i.quantityPerUnit,
-                  i.wastagePercent,
+                'kottravai-bom-recipes.csv',
+                ['Product SKU', 'Product', 'Raw Material', 'Qty/Unit', 'UOM', 'Wastage %'],
+                filteredBom.map((b) => [
+                  b.product.sku,
+                  b.product.name,
+                  b.rawMaterial.name,
+                  b.quantityPerUnit,
+                  b.rawMaterial.unitOfMeasure,
+                  b.wastagePercent,
                 ]),
               );
             }}
           >
-            Export BOM CSV
+            <IconDownload size={15} /> Export BOM CSV
           </button>
+          {canWrite && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setDrawerOpen(true);
+              }}
+            >
+              <IconPlus size={15} /> Add BOM Component
+            </button>
+          )}
         </div>
       </div>
 
       <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
+      <AlertBanner kind="success" message={feedback} />
 
-      <div className="grid-two">
-        <form
-          className="card"
-          onSubmit={(e) => {
-            void handleCalculate(e);
-          }}
-        >
-          <h3 style={{ marginTop: 0 }}>Material Requirement & Shortage Simulator</h3>
-          <div className="form-grid">
-            <label className="field">
-              Product *
+      <div className="kpi-grid">
+        <KpiCard
+          label="Configured BOM Rules"
+          tone="brand"
+          icon={<IconBom size={16} />}
+          value={bomItems.length}
+          sub={`Covering ${String(marginRows.length)} finished craft SKUs`}
+        />
+        <KpiCard
+          label="Avg Material Margin"
+          tone="success"
+          value={
+            marginBars.length > 0
+              ? `${String(Math.round(marginBars.reduce((s, r) => s + r.percent, 0) / marginBars.length))}%`
+              : '—'
+          }
+          sub="Selling price minus raw input cost"
+        />
+        <KpiCard
+          label="Cataloged Raw Inputs"
+          value={materials.length}
+          sub="With standard INR unit costing"
+        />
+      </div>
+
+      <div className="charts-grid">
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Product Unit Margin Breakdown</h3>
+              <p>Gross margin after raw material consumption &amp; wastage allowance</p>
+            </div>
+          </div>
+          <HorizontalBarList
+            items={marginBars}
+            emptyLabel="Add BOM rules to inspect unit margins."
+          />
+        </section>
+
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Production Shortage Simulator</h3>
+              <p>Check exact raw material sufficiency before scheduling a batch run</p>
+            </div>
+          </div>
+          <form
+            className="form-grid"
+            style={{ marginBottom: '0.9rem' }}
+            onSubmit={(e) => {
+              void handleSimulate(e);
+            }}
+          >
+            <div>
+              <label htmlFor="sim-prod">Craft Product SKU</label>
               <select
-                required
-                value={calcProductId}
+                id="sim-prod"
+                value={simProductId}
                 onChange={(e) => {
-                  setCalcProductId(e.target.value);
+                  setSimProductId(e.target.value);
                 }}
               >
-                <option value="">Select product...</option>
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.sku} — {p.name}
+                    {p.name} ({p.sku})
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="field">
-              Target Production Units *
+            </div>
+            <div>
+              <label htmlFor="sim-qty">Batch Target Qty</label>
               <input
+                id="sim-qty"
                 type="number"
                 min="1"
-                step="0.001"
+                step="1"
                 required
-                value={calcQty}
+                value={simQty}
                 onChange={(e) => {
-                  setCalcQty(e.target.value);
+                  setSimQty(e.target.value);
                 }}
               />
-            </label>
-          </div>
-          <div className="page-actions">
-            <button type="submit" className="btn" disabled={!calcProductId}>
-              Calculate Shortages
-            </button>
-            {hasShortage && onNavigate && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  onNavigate('procurement');
-                }}
-              >
-                Go to Procurement & POs →
+            </div>
+            <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+              <button type="submit" className="btn" disabled={simLoading || !simProductId}>
+                {simLoading ? 'Checking...' : 'Check Shortages'}
               </button>
-            )}
-          </div>
+            </div>
+          </form>
 
           {requirements.length > 0 && (
-            <div style={{ marginTop: '1rem' }}>
-              <DataTable
-                columns={[
-                  { key: 'sku', header: 'SKU', render: (r) => r.sku },
-                  { key: 'name', header: 'Material', render: (r) => r.name },
-                  {
-                    key: 'req',
-                    header: 'Required',
-                    render: (r) => `${r.requiredQuantity} ${r.unitOfMeasure}`,
-                  },
-                  {
-                    key: 'onhand',
-                    header: 'On Hand',
-                    render: (r) => `${r.onHandQuantity} ${r.unitOfMeasure}`,
-                  },
-                  {
-                    key: 'short',
-                    header: 'Shortage',
-                    render: (r) =>
-                      Number(r.shortageQuantity) > 0 ? (
-                        <StatusBadge status={`SHORTAGE (${r.shortageQuantity})`} />
-                      ) : (
-                        <StatusBadge status="HEALTHY" />
-                      ),
-                  },
-                ]}
-                rows={requirements}
-                rowKey={(r) => r.rawMaterialId}
-                loading={false}
-                error={null}
-              />
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Material</th>
+                    <th>Required</th>
+                    <th>On Hand</th>
+                    <th>Shortage</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {requirements.map((r) => (
+                    <tr key={r.rawMaterialId}>
+                      <td>
+                        <span className="cell-title">{r.name}</span>
+                        <span className="cell-sub mono">{r.sku}</span>
+                      </td>
+                      <td className="mono">
+                        {r.requiredQuantity} {r.unitOfMeasure}
+                      </td>
+                      <td className="mono">
+                        {r.onHandQuantity} {r.unitOfMeasure}
+                      </td>
+                      <td>
+                        {Number(r.shortageQuantity) > 0 ? (
+                          <span className="badge badge-danger">
+                            Short {r.shortageQuantity} {r.unitOfMeasure}
+                          </span>
+                        ) : (
+                          <StatusBadge status="ACTIVE" />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </form>
-
-        {canWrite && (
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleCreateBom(e);
-            }}
-          >
-            <h3 style={{ marginTop: 0 }}>Add BOM Component</h3>
-            <div className="form-grid">
-              <label className="field">
-                Finished Product *
-                <select
-                  required
-                  value={productId}
-                  onChange={(e) => {
-                    setProductId(e.target.value);
-                  }}
-                >
-                  <option value="">Select product...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.sku} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Raw Material *
-                <select
-                  required
-                  value={rawMaterialId}
-                  onChange={(e) => {
-                    setRawMaterialId(e.target.value);
-                  }}
-                >
-                  <option value="">Select raw material...</option>
-                  {materials.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.sku} — {m.name} ({m.unitOfMeasure})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Qty / Unit *
-                <input
-                  type="number"
-                  min="0.0001"
-                  step="0.0001"
-                  required
-                  value={quantityPerUnit}
-                  onChange={(e) => {
-                    setQuantityPerUnit(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Wastage %
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                  value={wastagePercent}
-                  onChange={(e) => {
-                    setWastagePercent(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-            <button type="submit" className="btn" disabled={!productId || !rawMaterialId}>
-              Save BOM Component
-            </button>
-          </form>
-        )}
+        </section>
       </div>
 
-      {productMargins.length > 0 && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>Unit Material Cost & Gross Margin Summary</h2>
-          <DataTable
-            columns={[
-              { key: 'sku', header: 'SKU', render: (r) => <strong>{r.product.sku}</strong> },
-              { key: 'name', header: 'Product', render: (r) => r.product.name },
-              { key: 'lines', header: 'BOM Inputs', render: (r) => r.linesCount },
-              {
-                key: 'matcost',
-                header: 'Est. Material Cost / Unit',
-                render: (r) => formatInr(r.materialCost),
-              },
-              {
-                key: 'sell',
-                header: 'Standard Price',
-                render: (r) => formatInr(r.sellPrice),
-              },
-              {
-                key: 'margin',
-                header: 'Est. Margin (Before Labor)',
-                render: (r) => (
-                  <strong>
-                    {formatInr(r.margin)} ({String(r.marginPct)}%)
-                  </strong>
-                ),
-              },
-            ]}
-            rows={productMargins}
-            rowKey={(r) => r.product.id}
-            loading={false}
-            error={null}
-          />
+      <section className="panel" style={{ marginTop: '1.15rem' }}>
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter BOM lines"
+                placeholder="Search BOM rules by product or raw material..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          <span className="muted" style={{ fontSize: '0.82rem' }}>
+            {filteredBom.length} BOM recipe lines
+          </span>
         </div>
-      )}
 
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Active Bill of Materials</h2>
         <DataTable
-          columns={[
-            {
-              key: 'prod',
-              header: 'Product',
-              render: (r) => `${r.product.sku} — ${r.product.name}`,
-            },
-            {
-              key: 'mat',
-              header: 'Raw Material',
-              render: (r) => `${r.rawMaterial.sku} — ${r.rawMaterial.name}`,
-            },
-            {
-              key: 'qty',
-              header: 'Qty / Unit',
-              render: (r) => `${r.quantityPerUnit} ${r.rawMaterial.unitOfMeasure}`,
-            },
-            { key: 'waste', header: 'Wastage %', render: (r) => `${r.wastagePercent}%` },
-          ]}
-          rows={items}
-          rowKey={(r) => r.id}
+          columns={bomColumns}
+          rows={filteredBom}
+          rowKey={(b) => b.id}
           loading={loading}
           error={null}
+          emptyMessage="No Bill of Materials rules configured yet."
         />
-      </div>
+      </section>
+
+      <Drawer
+        open={drawerOpen}
+        onClose={() => {
+          setDrawerOpen(false);
+        }}
+        title="Add BOM Recipe Line"
+        subtitle="Link raw craft input and standard wastage allowance to a product SKU."
+        icon={<IconBom size={18} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawerOpen(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="bom-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save BOM Line'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="bom-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreateBomItem(e);
+          }}
+        >
+          <div>
+            <label htmlFor="bom-prod">Finished Product SKU</label>
+            <select
+              id="bom-prod"
+              required
+              value={addProdId}
+              onChange={(e) => {
+                setAddProdId(e.target.value);
+              }}
+            >
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.sku})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="bom-mat">Raw Material Component</label>
+            <select
+              id="bom-mat"
+              required
+              value={addMatId}
+              onChange={(e) => {
+                setAddMatId(e.target.value);
+              }}
+            >
+              {materials.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.sku}) — {m.unitOfMeasure}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="bom-qty">Quantity per Product Unit</label>
+              <input
+                id="bom-qty"
+                type="number"
+                step="0.001"
+                min="0.001"
+                required
+                value={addQtyPerUnit}
+                onChange={(e) => {
+                  setAddQtyPerUnit(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="bom-wastage">Process Wastage (%)</label>
+              <input
+                id="bom-wastage"
+                type="number"
+                step="0.1"
+                min="0"
+                required
+                value={addWastage}
+                onChange={(e) => {
+                  setAddWastage(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+        </form>
+      </Drawer>
     </div>
   );
 }

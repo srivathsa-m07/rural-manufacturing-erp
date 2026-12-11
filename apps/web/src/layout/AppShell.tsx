@@ -1,94 +1,34 @@
-import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+  type ReactNode,
+} from 'react';
 import { apiRequest } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
+import { NAV_GROUPS, NAV_ITEMS, type NavSection } from '../components/layout/navConfig.ts';
+import {
+  BrandMark,
+  IconArtisans,
+  IconBell,
+  IconBom,
+  IconDashboard,
+  IconLogOut,
+  IconMenu,
+  IconOrders,
+  IconOrg,
+  IconProcurement,
+  IconProduction,
+  IconQuality,
+  IconSearch,
+  IconShield,
+  IconSparkles,
+  IconX,
+} from '../components/ui/Icons.tsx';
 
-export type NavSection =
-  | 'dashboard'
-  | 'orders'
-  | 'procurement'
-  | 'production'
-  | 'quality'
-  | 'artisans'
-  | 'bom'
-  | 'org'
-  | 'assistant';
-
-interface NavItem {
-  id: NavSection;
-  label: string;
-  group: 'Command & AI' | 'Commercial & Supply' | 'Shop Floor & Quality' | 'Workforce & Governance';
-  requiredPermission?: string;
-}
-
-const NAV_ITEMS: readonly NavItem[] = [
-  { id: 'dashboard', label: 'Executive Dashboard', group: 'Command & AI' },
-  { id: 'assistant', label: 'Kottravai AI Copilot', group: 'Command & AI' },
-  {
-    id: 'orders',
-    label: 'Orders & Dispatches',
-    group: 'Commercial & Supply',
-    requiredPermission: 'orders:read',
-  },
-  {
-    id: 'procurement',
-    label: 'Procurement & Stock',
-    group: 'Commercial & Supply',
-    requiredPermission: 'procurement:read',
-  },
-  {
-    id: 'bom',
-    label: 'BOM & Cost Planning',
-    group: 'Shop Floor & Quality',
-    requiredPermission: 'production:read',
-  },
-  {
-    id: 'production',
-    label: 'Production & Work Logs',
-    group: 'Shop Floor & Quality',
-    requiredPermission: 'production:read',
-  },
-  {
-    id: 'quality',
-    label: 'Quality Control',
-    group: 'Shop Floor & Quality',
-    requiredPermission: 'quality:read',
-  },
-  {
-    id: 'artisans',
-    label: 'Artisans & Payroll',
-    group: 'Workforce & Governance',
-    requiredPermission: 'artisans:read',
-  },
-  { id: 'org', label: 'Clusters, Users & Audit', group: 'Workforce & Governance' },
-];
-
-const NAV_GROUPS: readonly NavItem['group'][] = [
-  'Command & AI',
-  'Commercial & Supply',
-  'Shop Floor & Quality',
-  'Workforce & Governance',
-];
-
-interface AlertBucket {
-  kind: string;
-  count: number;
-  label: string;
-}
-
-interface NotificationSummary {
-  totalAlerts: number;
-  alerts?: AlertBucket[];
-}
-
-interface NotificationItem {
-  id: string;
-  title: string;
-  message: string;
-  isRead: boolean;
-  createdAt: string;
-}
-
-interface SearchResultsPayload {
+interface SearchResults {
   customers?: Array<{ id: string; code: string; name: string }>;
   products?: Array<{ id: string; sku: string; name: string }>;
   salesOrders?: Array<{ id: string; orderNumber: string; status: string }>;
@@ -99,171 +39,260 @@ interface SearchResultsPayload {
   artisans?: Array<{ id: string; artisanCode: string; fullName: string }>;
 }
 
-const ALERT_SECTION_MAP: Record<string, NavSection> = {
-  orders: 'orders',
-  procurement: 'procurement',
-  quality: 'quality',
-  payments: 'artisans',
-};
+interface NotificationAlertItem {
+  kind: string;
+  count: number;
+  label: string;
+}
+
+interface UserNotification {
+  id: string;
+  kind: string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+function initialsOf(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/);
+  if (parts.length === 0) return 'K';
+  const first = parts[0]?.[0] ?? 'K';
+  const last = parts.length > 1 ? (parts[parts.length - 1]?.[0] ?? '') : '';
+  return `${first}${last}`.toUpperCase();
+}
+
+function renderNavIcon(id: NavSection): ReactNode {
+  switch (id) {
+    case 'dashboard':
+      return <IconDashboard size={17} />;
+    case 'orders':
+      return <IconOrders size={17} />;
+    case 'procurement':
+      return <IconProcurement size={17} />;
+    case 'production':
+      return <IconProduction size={17} />;
+    case 'bom':
+      return <IconBom size={17} />;
+    case 'quality':
+      return <IconQuality size={17} />;
+    case 'artisans':
+      return <IconArtisans size={17} />;
+    case 'org':
+      return <IconOrg size={17} />;
+    case 'assistant':
+      return <IconSparkles size={17} />;
+  }
+}
 
 export function AppShell({
-  activeSection,
+  active,
   onNavigate,
   children,
 }: {
-  activeSection: NavSection;
-  onNavigate: (section: NavSection) => void;
+  active: NavSection;
+  onNavigate: (next: NavSection) => void;
   children: ReactNode;
 }) {
   const { user, logout, hasPermission } = useAuth();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [alertSummary, setAlertSummary] = useState<NotificationSummary>({
-    totalAlerts: 0,
-    alerts: [],
-  });
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchResults, setSearchResults] = useState<SearchResultsPayload | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertCount, setAlertCount] = useState<number>(0);
+  const [alerts, setAlerts] = useState<NotificationAlertItem[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+
+  const visibleItems = NAV_ITEMS.filter(
+    (item) => !item.permission || hasPermission(item.permission),
+  );
+
+  const currentNav = visibleItems.find((item) => item.id === active) ?? visibleItems[0];
+
+  const loadInbox = useCallback(async () => {
+    const [summaryRes, notifRes] = await Promise.all([
+      apiRequest<{ totalAlerts: number; alerts: NotificationAlertItem[] }>(
+        '/api/v1/notifications/summary',
+      ),
+      apiRequest<UserNotification[]>('/api/v1/notifications'),
+    ]);
+    return {
+      alerts: summaryRes.data.alerts,
+      totalAlerts: summaryRes.data.totalAlerts,
+      notifications: notifRes.data,
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    async function loadAlerts(): Promise<void> {
+    async function run(): Promise<void> {
       try {
-        const res = await apiRequest<NotificationSummary>('/api/v1/notifications/summary');
+        const inbox = await loadInbox();
         if (!cancelled) {
-          setAlertSummary(res.data);
+          setAlerts(inbox.alerts);
+          setNotifications(inbox.notifications);
+          const unread = inbox.notifications.filter((n) => !n.isRead).length;
+          setAlertCount(inbox.totalAlerts + unread);
         }
       } catch {
-        // Ignore transient alert fetch failures
+        // Non-blocking background header indicator
       }
     }
-    void loadAlerts();
+    void run();
     return () => {
       cancelled = true;
     };
-  }, [activeSection]);
+  }, [loadInbox]);
 
-  async function toggleInbox(): Promise<void> {
-    const next = !inboxOpen;
-    setInboxOpen(next);
-    setSearchOpen(false);
-    if (next) {
-      try {
-        const res = await apiRequest<NotificationItem[]>('/api/v1/notifications?limit=20');
-        setNotifications(res.data);
-      } catch {
-        // ignore transient error
+  useEffect(() => {
+    function handleShortcut(e: KeyboardEvent): void {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setAlertsOpen(false);
+        setMobileMenuOpen(false);
       }
     }
-  }
+    window.addEventListener('keydown', handleShortcut);
+    return () => {
+      window.removeEventListener('keydown', handleShortcut);
+    };
+  }, []);
 
-  async function markNotificationRead(id: string): Promise<void> {
+  async function refreshInbox(): Promise<void> {
     try {
-      await apiRequest(`/api/v1/notifications/${id}/read`, { method: 'PATCH' });
-      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+      const inbox = await loadInbox();
+      setAlerts(inbox.alerts);
+      setNotifications(inbox.notifications);
+      const unread = inbox.notifications.filter((n) => !n.isRead).length;
+      setAlertCount(inbox.totalAlerts + unread);
     } catch {
-      // ignore
+      // Ignore header reload failures
     }
   }
 
-  async function markAllRead(): Promise<void> {
+  async function handleMarkRead(id: string): Promise<void> {
+    try {
+      await apiRequest(`/api/v1/notifications/${id}/read`, { method: 'PATCH' });
+      await refreshInbox();
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function handleMarkAllRead(): Promise<void> {
     try {
       await apiRequest('/api/v1/notifications/read-all', { method: 'PATCH' });
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      await refreshInbox();
     } catch {
-      // ignore
+      // Ignore
     }
   }
 
   async function handleSearch(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
-    const trimmed = searchQuery.trim();
-    if (!trimmed) return;
-    setSearchError(null);
-    setInboxOpen(false);
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSearchResults(null);
+      setSearchOpen(false);
+      return;
+    }
+    setSearching(true);
+    setSearchOpen(true);
+    setAlertsOpen(false);
     try {
-      const res = await apiRequest<SearchResultsPayload>(
+      const res = await apiRequest<SearchResults>(
         `/api/v1/search?q=${encodeURIComponent(trimmed)}`,
       );
       setSearchResults(res.data);
-      setSearchOpen(true);
     } catch {
-      setSearchResults(null);
-      setSearchError('Search unavailable');
-      setSearchOpen(true);
+      setSearchResults({});
+    } finally {
+      setSearching(false);
     }
   }
 
-  const visibleItems = NAV_ITEMS.filter(
-    (item) => !item.requiredPermission || hasPermission(item.requiredPermission),
-  );
-
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
-  const searchBuckets: readonly (readonly unknown[] | undefined)[] = searchResults
-    ? [
-        searchResults.customers,
-        searchResults.products,
-        searchResults.salesOrders,
-        searchResults.suppliers,
-        searchResults.purchaseOrders,
-        searchResults.rawMaterials,
-        searchResults.productionBatches,
-        searchResults.artisans,
-      ]
-    : [];
-  const totalSearchHits = searchBuckets.reduce((sum, arr) => sum + (arr?.length ?? 0), 0);
-
-  function navigateTo(section: NavSection): void {
-    setSidebarOpen(false);
-    setSearchOpen(false);
-    setInboxOpen(false);
+  function jumpToSection(section: NavSection): void {
     onNavigate(section);
+    setSearchOpen(false);
+    setAlertsOpen(false);
+    setMobileMenuOpen(false);
+  }
+
+  function mapAlertSection(kind: string): NavSection {
+    if (kind === 'orders') return 'orders';
+    if (kind === 'procurement') return 'procurement';
+    if (kind === 'quality') return 'quality';
+    if (kind === 'payments') return 'artisans';
+    return 'dashboard';
   }
 
   return (
-    <div className="erp-layout">
-      <div
-        className={`mobile-backdrop ${sidebarOpen ? 'open' : ''}`}
-        onClick={() => {
-          setSidebarOpen(false);
-        }}
-        aria-hidden="true"
-      />
+    <div className="shell">
+      {mobileMenuOpen && (
+        <div
+          className="mobile-backdrop"
+          onClick={() => {
+            setMobileMenuOpen(false);
+          }}
+        />
+      )}
 
-      <aside className={`erp-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="Primary Navigation">
-        <div className="erp-brand">
-          <div className="brand-mark">
-            <div className="brand-emblem" aria-hidden="true">
-              K
-            </div>
-            <div>
-              <strong>Kottravai ERP</strong>
-              <span>Enterprise Operations</span>
-            </div>
+      <aside
+        className={`sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`}
+        aria-label="Main Navigation"
+      >
+        <div className="brand-lockup">
+          <BrandMark size={32} />
+          <div>
+            <strong>Kottravai ERP</strong>
+            <span>Craft Enterprise OS</span>
           </div>
+          <button
+            type="button"
+            className="btn-icon mobile-menu-btn"
+            style={{
+              marginLeft: 'auto',
+              background: 'rgba(255,255,255,0.08)',
+              borderColor: 'rgba(255,255,255,0.14)',
+              color: '#fff',
+            }}
+            aria-label="Close navigation menu"
+            onClick={() => {
+              setMobileMenuOpen(false);
+            }}
+          >
+            <IconX size={16} />
+          </button>
         </div>
 
-        <nav className="erp-nav">
-          {NAV_GROUPS.map((group) => {
-            const groupItems = visibleItems.filter((i) => i.group === group);
+        <nav style={{ flex: 1 }}>
+          {NAV_GROUPS.map((groupName) => {
+            const groupItems = visibleItems.filter((item) => item.group === groupName);
             if (groupItems.length === 0) return null;
+
             return (
-              <div key={group}>
-                <div className="nav-group-label">{group}</div>
+              <div key={groupName} className="nav-group">
+                <div className="nav-group-label">{groupName}</div>
                 {groupItems.map((item) => (
                   <button
                     key={item.id}
                     type="button"
-                    className={activeSection === item.id ? 'active' : ''}
+                    className={`nav-btn ${active === item.id ? 'active' : ''}`}
                     onClick={() => {
-                      navigateTo(item.id);
+                      jumpToSection(item.id);
                     }}
                   >
+                    {renderNavIcon(item.id)}
                     <span>{item.label}</span>
+                    {item.isAi && <span className="nav-pill-ai">AI</span>}
                   </button>
                 ))}
               </div>
@@ -271,70 +300,79 @@ export function AppShell({
           })}
         </nav>
 
-        <div className="sidebar-footer-card">
-          <div>
-            <strong>Role:</strong> {user?.roleCode ?? 'USER'}
-          </div>
-          <div>
-            <strong>Scope:</strong>{' '}
-            {hasPermission('cluster:read_all')
-              ? 'All Artisan Clusters'
-              : user?.clusterId
-                ? 'Assigned Cluster'
-                : 'Restricted'}
-          </div>
+        <div className="sidebar-foot">
+          <strong>{user?.fullName ?? 'Authorized User'}</strong>
+          <span>
+            {user?.roleCode ?? 'STAFF'} ·{' '}
+            {user?.clusterId ? 'Cluster Scoped' : 'All Clusters Access'}
+          </span>
         </div>
       </aside>
 
-      <div className="erp-main">
-        <header className="erp-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+      <div className="workspace-area">
+        <header className="topbar">
+          <div className="topbar-left">
             <button
               type="button"
-              className="btn btn-secondary btn-sm mobile-menu-btn"
+              className="btn-icon mobile-menu-btn"
+              aria-label="Open navigation menu"
               onClick={() => {
-                setSidebarOpen((prev) => !prev);
+                setMobileMenuOpen(true);
               }}
             >
-              Menu
+              <IconMenu size={18} />
             </button>
-            <strong>
-              {visibleItems.find((i) => i.id === activeSection)?.label ?? 'Kottravai ERP'}
-            </strong>
+            <div>
+              <div className="topbar-section-title">{currentNav?.label ?? 'Workspace'}</div>
+              <div className="topbar-breadcrumb">{currentNav?.description ?? 'Kottravai ERP'}</div>
+            </div>
           </div>
 
-          <div className="global-search-wrap">
+          <div className="topbar-search-wrap">
             <form
+              className="topbar-search-bar"
               onSubmit={(e) => {
                 void handleSearch(e);
               }}
-              style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}
             >
+              <IconSearch size={15} color="var(--muted)" />
               <input
+                ref={searchInputRef}
                 type="search"
-                aria-label="Global search"
-                placeholder="Search orders, SKUs, suppliers, batches, artisans..."
-                style={{ flex: 1 }}
-                value={searchQuery}
+                aria-label="Search across ERP records"
+                placeholder="Search orders, POs, batches, artisans, materials..."
+                value={query}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
+                  setQuery(e.target.value);
                   if (!e.target.value.trim()) setSearchOpen(false);
                 }}
               />
-              <button type="submit" className="btn btn-secondary btn-sm">
-                Search
+              <span className="search-kbd">Ctrl+K</span>
+              <button type="submit" className="btn btn-sm" disabled={searching}>
+                {searching ? '...' : 'Go'}
               </button>
             </form>
 
-            {searchOpen && (
-              <div className="search-popover" role="region" aria-label="Search results">
-                <div className="card-header-row" style={{ marginBottom: '0.4rem' }}>
-                  <strong>
-                    {searchError ?? `Found ${String(totalSearchHits)} matching record(s)`}
+            {searchOpen && searchResults && (
+              <div
+                className="popover-card search-popover"
+                role="region"
+                aria-label="Search Results"
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '0.6rem',
+                  }}
+                >
+                  <strong style={{ fontSize: '0.88rem' }}>
+                    Matches for &ldquo;{query.trim()}&rdquo;
                   </strong>
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
+                    className="btn btn-ghost btn-sm"
                     onClick={() => {
                       setSearchOpen(false);
                     }}
@@ -343,172 +381,195 @@ export function AppShell({
                   </button>
                 </div>
 
-                {!searchError && searchResults && totalSearchHits === 0 && (
-                  <p
-                    style={{ margin: '0.25rem 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}
-                  >
-                    No matching records found for "{searchQuery.trim()}".
-                  </p>
-                )}
+                {!searchResults.salesOrders?.length &&
+                  !searchResults.purchaseOrders?.length &&
+                  !searchResults.productionBatches?.length &&
+                  !searchResults.artisans?.length &&
+                  !searchResults.customers?.length &&
+                  !searchResults.products?.length &&
+                  !searchResults.suppliers?.length &&
+                  !searchResults.rawMaterials?.length && (
+                    <p className="muted" style={{ margin: '0.4rem 0', fontSize: '0.85rem' }}>
+                      No matching authorized ERP records found.
+                    </p>
+                  )}
 
-                {searchResults?.salesOrders?.map((o) => (
+                {searchResults.salesOrders?.map((o) => (
                   <button
-                    key={o.id}
+                    key={`so-${o.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('orders');
+                      jumpToSection('orders');
                     }}
                   >
-                    <span>
-                      <strong>Order:</strong> {o.orderNumber}
-                    </span>
-                    <span className="badge">{o.status}</span>
+                    <div>
+                      <strong className="mono">{o.orderNumber}</strong>
+                      <span className="cell-sub">Sales Order · {o.status}</span>
+                    </div>
+                    <span className="badge badge-info">Orders</span>
                   </button>
                 ))}
-                {searchResults?.customers?.map((c) => (
+
+                {searchResults.customers?.map((c) => (
                   <button
-                    key={c.id}
+                    key={`cust-${c.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('orders');
+                      jumpToSection('orders');
                     }}
                   >
-                    <span>
-                      <strong>Customer:</strong> {c.code} — {c.name}
-                    </span>
-                    <span>Orders →</span>
+                    <div>
+                      <strong>{c.name}</strong>
+                      <span className="cell-sub mono">{c.code} · Customer</span>
+                    </div>
+                    <span className="badge badge-neutral">Buyer</span>
                   </button>
                 ))}
-                {searchResults?.products?.map((p) => (
+
+                {searchResults.products?.map((p) => (
                   <button
-                    key={p.id}
+                    key={`prod-${p.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('orders');
+                      jumpToSection('bom');
                     }}
                   >
-                    <span>
-                      <strong>Product:</strong> {p.sku} — {p.name}
-                    </span>
-                    <span>Catalog →</span>
+                    <div>
+                      <strong>{p.name}</strong>
+                      <span className="cell-sub mono">{p.sku} · Product</span>
+                    </div>
+                    <span className="badge badge-neutral">BOM</span>
                   </button>
                 ))}
-                {searchResults?.purchaseOrders?.map((po) => (
+
+                {searchResults.purchaseOrders?.map((p) => (
                   <button
-                    key={po.id}
+                    key={`po-${p.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('procurement');
+                      jumpToSection('procurement');
                     }}
                   >
-                    <span>
-                      <strong>PO:</strong> {po.poNumber}
-                    </span>
-                    <span className="badge">{po.status}</span>
+                    <div>
+                      <strong className="mono">{p.poNumber}</strong>
+                      <span className="cell-sub">Purchase Order · {p.status}</span>
+                    </div>
+                    <span className="badge badge-warning">PO</span>
                   </button>
                 ))}
-                {searchResults?.rawMaterials?.map((rm) => (
+
+                {searchResults.rawMaterials?.map((m) => (
                   <button
-                    key={rm.id}
+                    key={`mat-${m.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('procurement');
+                      jumpToSection('procurement');
                     }}
                   >
-                    <span>
-                      <strong>Material:</strong> {rm.sku} — {rm.name}
-                    </span>
-                    <span>Stock →</span>
+                    <div>
+                      <strong>{m.name}</strong>
+                      <span className="cell-sub mono">{m.sku} · Raw Material</span>
+                    </div>
+                    <span className="badge badge-neutral">Stock</span>
                   </button>
                 ))}
-                {searchResults?.suppliers?.map((s) => (
+
+                {searchResults.productionBatches?.map((b) => (
                   <button
-                    key={s.id}
+                    key={`bat-${b.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('procurement');
+                      jumpToSection('production');
                     }}
                   >
-                    <span>
-                      <strong>Supplier:</strong> {s.code} — {s.name}
-                    </span>
-                    <span>Suppliers →</span>
+                    <div>
+                      <strong className="mono">{b.batchNumber}</strong>
+                      <span className="cell-sub">Production Batch · {b.status}</span>
+                    </div>
+                    <span className="badge badge-success">Batch</span>
                   </button>
                 ))}
-                {searchResults?.productionBatches?.map((b) => (
+
+                {searchResults.artisans?.map((a) => (
                   <button
-                    key={b.id}
+                    key={`art-${a.id}`}
                     type="button"
                     className="search-result-btn"
                     onClick={() => {
-                      navigateTo('production');
+                      jumpToSection('artisans');
                     }}
                   >
-                    <span>
-                      <strong>Batch:</strong> {b.batchNumber}
-                    </span>
-                    <span className="badge">{b.status}</span>
-                  </button>
-                ))}
-                {searchResults?.artisans?.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className="search-result-btn"
-                    onClick={() => {
-                      navigateTo('artisans');
-                    }}
-                  >
-                    <span>
-                      <strong>Artisan:</strong> {a.artisanCode} — {a.fullName}
-                    </span>
-                    <span>Artisans →</span>
+                    <div>
+                      <strong>{a.fullName}</strong>
+                      <span className="cell-sub mono">{a.artisanCode} · Craftsperson</span>
+                    </div>
+                    <span className="badge badge-neutral">Artisan</span>
                   </button>
                 ))}
               </div>
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                jumpToSection('assistant');
+              }}
+              title="Open Kottravai AI Copilot"
+            >
+              <IconSparkles size={14} color="var(--brand)" /> Ask AI
+            </button>
+
             <div style={{ position: 'relative' }}>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
-                title="Pending operational alerts & inbox"
+                className="btn-icon notif-trigger"
+                aria-label="Open operational alerts and inbox"
                 onClick={() => {
-                  void toggleInbox();
+                  setAlertsOpen((prev) => !prev);
+                  setSearchOpen(false);
                 }}
               >
-                Alerts: {alertSummary.totalAlerts}
+                <IconBell size={17} />
+                {alertCount > 0 && <span className="notif-count-dot">{alertCount}</span>}
               </button>
 
-              {inboxOpen && (
-                <div className="alerts-popover" role="region" aria-label="Operational Alerts">
-                  <div className="card-header-row" style={{ marginBottom: '0.5rem' }}>
-                    <strong>Operational Alerts & Inbox</strong>
+              {alertsOpen && (
+                <div className="popover-card" role="region" aria-label="Operational Alerts">
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: '0.75rem',
+                    }}
+                  >
+                    <strong style={{ fontSize: '0.92rem' }}>Action Alerts &amp; Inbox</strong>
                     <div style={{ display: 'flex', gap: '0.35rem' }}>
-                      {unreadCount > 0 && (
+                      {notifications.some((n) => !n.isRead) && (
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => {
-                            void markAllRead();
+                            void handleMarkAllRead();
                           }}
                         >
-                          Mark All Read
+                          Mark all read
                         </button>
                       )}
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-ghost btn-sm"
                         onClick={() => {
-                          setInboxOpen(false);
+                          setAlertsOpen(false);
                         }}
                       >
                         Close
@@ -516,125 +577,108 @@ export function AppShell({
                     </div>
                   </div>
 
-                  {alertSummary.alerts && alertSummary.alerts.length > 0 && (
-                    <div style={{ marginBottom: '0.75rem' }}>
-                      <div
-                        style={{
-                          fontSize: '0.75rem',
-                          fontWeight: 700,
-                          color: 'var(--text-muted)',
-                          textTransform: 'uppercase',
-                          marginBottom: '0.25rem',
-                        }}
-                      >
-                        Action Queues
-                      </div>
-                      {alertSummary.alerts.map((bucket) => (
+                  {alerts.length > 0 && (
+                    <div style={{ marginBottom: '0.85rem' }}>
+                      <span className="ai-meta-label">Pending Queue Actions</span>
+                      {alerts.map((a) => (
                         <button
-                          key={bucket.kind}
+                          key={a.kind}
                           type="button"
                           className="search-result-btn"
                           onClick={() => {
-                            navigateTo(ALERT_SECTION_MAP[bucket.kind] ?? 'dashboard');
+                            jumpToSection(mapAlertSection(a.kind));
                           }}
                         >
-                          <span>{bucket.label}</span>
-                          <span className="badge warning">{bucket.count}</span>
+                          <span style={{ fontSize: '0.85rem' }}>{a.label}</span>
+                          <span className="badge badge-warning">{a.count}</span>
                         </button>
                       ))}
                     </div>
                   )}
 
-                  <div
-                    style={{
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      color: 'var(--text-muted)',
-                      textTransform: 'uppercase',
-                      marginBottom: '0.25rem',
-                    }}
-                  >
-                    Recent Notifications
-                  </div>
+                  <span className="ai-meta-label">Personal Notifications</span>
                   {notifications.length === 0 ? (
-                    <p
-                      style={{
-                        margin: '0.25rem 0 0',
-                        fontSize: '0.84rem',
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      No recent notifications.
+                    <p className="muted" style={{ margin: '0.25rem 0', fontSize: '0.84rem' }}>
+                      All caught up — no unread notifications.
                     </p>
                   ) : (
-                    notifications.map((n) => (
-                      <div
-                        key={n.id}
-                        style={{
-                          padding: '0.5rem 0',
-                          borderBottom: '1px solid var(--border)',
-                          opacity: n.isRead ? 0.6 : 1,
-                        }}
-                      >
-                        <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>{n.title}</div>
-                        <div style={{ fontSize: '0.79rem', color: 'var(--text-muted)' }}>
-                          {n.message}
-                        </div>
-                        {!n.isRead && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            style={{ marginTop: '0.35rem' }}
-                            onClick={() => {
-                              void markNotificationRead(n.id);
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      {notifications.slice(0, 8).map((n) => (
+                        <div
+                          key={n.id}
+                          style={{
+                            padding: '0.6rem 0.7rem',
+                            borderRadius: 10,
+                            background: n.isRead ? '#faf8f4' : 'var(--brand-light)',
+                            border: '1px solid var(--border)',
+                            fontSize: '0.82rem',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '0.5rem',
                             }}
                           >
-                            Mark Read
-                          </button>
-                        )}
-                      </div>
-                    ))
+                            <strong>{n.title}</strong>
+                            {!n.isRead && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ padding: '0.15rem 0.45rem', fontSize: '0.7rem' }}
+                                onClick={() => {
+                                  void handleMarkRead(n.id);
+                                }}
+                              >
+                                Read
+                              </button>
+                            )}
+                          </div>
+                          <p className="muted" style={{ margin: '0.2rem 0 0' }}>
+                            {n.message}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
             </div>
 
-            <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              <strong style={{ color: 'var(--text)' }}>{user?.fullName}</strong> ({user?.roleCode})
-            </span>
+            <div className="user-pill">
+              <div className="user-avatar" aria-hidden="true">
+                {initialsOf(user?.fullName ?? 'Kottravai')}
+              </div>
+              <div className="user-pill-text">
+                <strong>{user?.fullName ?? 'User'}</strong>
+                <span>{user?.roleCode ?? 'ROLE'}</span>
+              </div>
+            </div>
 
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn-icon"
+              title="Sign out"
+              aria-label="Sign out"
               onClick={() => {
                 void logout();
               }}
             >
-              Sign out
+              <IconLogOut size={16} />
             </button>
           </div>
         </header>
 
-        <main className="erp-content">{children}</main>
+        <main className="main">{children}</main>
 
-        <footer className="erp-footer">
-          <div>
-            <strong>Kottravai Rural Manufacturing ERP</strong> • Read-Only AI Copilot Active •{' '}
-            {hasPermission('cluster:read_all') ? 'Global Scope' : 'Cluster-Scoped Access'}
-          </div>
-          <div className="erp-footer-links">
-            {visibleItems.slice(0, 6).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  navigateTo(item.id);
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+        <footer className="app-footer">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+            <IconShield size={14} color="var(--emerald)" /> Kottravai Enterprise ERP ·{' '}
+            {user?.clusterId ? 'Cluster-Isolated Workspace' : 'Central Multi-Cluster Workspace'}
+          </span>
+          <span>Read-Only AI Grounded in PostgreSQL · Zero Simulated Operational Data</span>
         </footer>
       </div>
     </div>

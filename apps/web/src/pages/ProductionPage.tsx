@@ -1,51 +1,20 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
-import { ProgressBarRow } from '../components/ui/KpiCard.tsx';
-import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { downloadCsv, suggestDocCode } from '../components/ui/csvExport.ts';
-
-interface ClusterItem {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface ProductOption {
-  id: string;
-  sku: string;
-  name: string;
-  unitOfMeasure: string;
-}
-
-interface SalesOrderOption {
-  id: string;
-  orderNumber: string;
-  status: string;
-  customer?: { name: string };
-}
-
-interface RawMaterialOption {
-  id: string;
-  sku: string;
-  name: string;
-  unitOfMeasure: string;
-}
-
-interface LocationOption {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface ArtisanOption {
-  id: string;
-  artisanCode: string;
-  fullName: string;
-  cluster?: { code: string; name: string };
-}
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { DocumentAttachmentsPanel } from '../components/ui/DocumentAttachmentsPanel.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import {
+  IconDownload,
+  IconEye,
+  IconPlus,
+  IconProduction,
+  IconSearch,
+} from '../components/ui/Icons.tsx';
+import { KpiCard } from '../components/ui/KpiCard.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 
 interface ProductionBatch {
   id: string;
@@ -53,7 +22,7 @@ interface ProductionBatch {
   status: string;
   targetQuantity: string;
   producedQuantity: string;
-  product?: { id: string; sku: string; name: string; unitOfMeasure: string };
+  product: { id: string; sku: string; name: string };
   cluster?: { id: string; code: string; name: string } | null;
 }
 
@@ -61,15 +30,15 @@ interface ProductionPlan {
   id: string;
   planNumber: string;
   status: string;
-  plannedStartDate?: string | null;
-  plannedEndDate?: string | null;
-  notes?: string | null;
+  plannedStartDate: string | null;
+  plannedEndDate: string | null;
+  notes: string | null;
   cluster?: { id: string; code: string; name: string } | null;
   salesOrder?: { id: string; orderNumber: string } | null;
   batches: ProductionBatch[];
 }
 
-interface WorkAssignmentRow {
+interface WorkAssignment {
   id: string;
   assignedQuantity: string;
   status: string;
@@ -78,13 +47,13 @@ interface WorkAssignmentRow {
   productionBatch: {
     id: string;
     batchNumber: string;
-    product?: { sku: string; name: string } | null;
+    product: { sku: string; name: string };
     cluster?: { code: string; name: string } | null;
   };
-  workLogs?: Array<{ id: string; quantityCompleted: string }>;
+  workLogs: Array<{ id: string; quantityCompleted: string }>;
 }
 
-interface WorkLogRow {
+interface WorkLog {
   id: string;
   workDate: string;
   quantityCompleted: string;
@@ -92,158 +61,200 @@ interface WorkLogRow {
   notes: string | null;
   artisan: { id: string; artisanCode: string; fullName: string };
   productionBatch: { id: string; batchNumber: string };
-  workAssignment: { id: string; assignedQuantity: string; status: string };
 }
 
-type ProdTab = 'plans' | 'batches' | 'assignments' | 'work-logs';
+interface ClusterOpt {
+  id: string;
+  code: string;
+  name: string;
+}
+interface ProductOpt {
+  id: string;
+  sku: string;
+  name: string;
+}
+interface ArtisanOpt {
+  id: string;
+  artisanCode: string;
+  fullName: string;
+}
+interface RawMatOpt {
+  id: string;
+  sku: string;
+  name: string;
+  unitOfMeasure: string;
+}
+interface LocationOpt {
+  id: string;
+  code: string;
+  name: string;
+}
+
+const NEXT_PLAN_STATUS: Readonly<Record<string, string | undefined>> = {
+  DRAFT: 'SCHEDULED',
+  SCHEDULED: 'IN_PROGRESS',
+  IN_PROGRESS: 'COMPLETED',
+};
+
+const NEXT_BATCH_STATUS: Readonly<Record<string, string | undefined>> = {
+  PLANNED: 'IN_PROGRESS',
+  IN_PROGRESS: 'COMPLETED',
+  HOLD: 'IN_PROGRESS',
+};
+
+type ProdTab = 'batches' | 'plans' | 'assignments' | 'logs';
+type ProdDrawer = 'new-plan' | 'new-batch' | 'new-assign' | 'new-log' | 'inspect-batch' | null;
 
 export function ProductionPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('production:write');
-  const canReadOrders = hasPermission('orders:read');
-  const canReadInventory = hasPermission('inventory:read');
-  const canReadArtisans = hasPermission('artisans:read');
 
-  const [tab, setTab] = useState<ProdTab>('plans');
+  const [tab, setTab] = useState<ProdTab>('batches');
+  const [drawer, setDrawer] = useState<ProdDrawer>(null);
+  const [selectedBatch, setSelectedBatch] = useState<ProductionBatch | null>(null);
+
   const [plans, setPlans] = useState<ProductionPlan[]>([]);
-  const [assignments, setAssignments] = useState<WorkAssignmentRow[]>([]);
-  const [workLogs, setWorkLogs] = useState<WorkLogRow[]>([]);
-  const [clusters, setClusters] = useState<ClusterItem[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
-  const [orders, setOrders] = useState<SalesOrderOption[]>([]);
-  const [materials, setMaterials] = useState<RawMaterialOption[]>([]);
-  const [locations, setLocations] = useState<LocationOption[]>([]);
-  const [artisans, setArtisans] = useState<ArtisanOption[]>([]);
+  const [assignments, setAssignments] = useState<WorkAssignment[]>([]);
+  const [workLogs, setWorkLogs] = useState<WorkLog[]>([]);
+
+  const [clusters, setClusters] = useState<ClusterOpt[]>([]);
+  const [products, setProducts] = useState<ProductOpt[]>([]);
+  const [artisans, setArtisans] = useState<ArtisanOpt[]>([]);
+  const [materials, setMaterials] = useState<RawMatOpt[]>([]);
+  const [locations, setLocations] = useState<LocationOpt[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  // Plan Form
   const [planNumber, setPlanNumber] = useState(() => suggestDocCode('PLAN'));
   const [planClusterId, setPlanClusterId] = useState('');
-  const [planOrderId, setPlanOrderId] = useState('');
-  const [notes, setNotes] = useState('');
+  const [planStartDate, setPlanStartDate] = useState('');
+  const [planNotes, setPlanNotes] = useState('');
 
-  const [batchNumber, setBatchNumber] = useState(() => suggestDocCode('BATCH'));
+  // Batch Form
+  const [batchNumber, setBatchNumber] = useState(() => suggestDocCode('BAT'));
   const [batchPlanId, setBatchPlanId] = useState('');
   const [batchProductId, setBatchProductId] = useState('');
   const [batchClusterId, setBatchClusterId] = useState('');
-  const [batchTargetQty, setBatchTargetQty] = useState('20');
+  const [batchTargetQty, setBatchTargetQty] = useState('50');
 
-  const [issueBatchId, setIssueBatchId] = useState('');
-  const [issueMaterialId, setIssueMaterialId] = useState('');
-  const [issueLocationId, setIssueLocationId] = useState('');
-  const [issueQty, setIssueQty] = useState('');
-
+  // Assignment Form
   const [assignBatchId, setAssignBatchId] = useState('');
   const [assignArtisanId, setAssignArtisanId] = useState('');
-  const [assignQty, setAssignQty] = useState('');
+  const [assignQty, setAssignQty] = useState('25');
 
+  // Work Log Form
   const [logAssignmentId, setLogAssignmentId] = useState('');
   const [logDate, setLogDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [logQty, setLogQty] = useState('');
-  const [logHours, setLogHours] = useState('');
+  const [logQty, setLogQty] = useState('12');
+  const [logHours, setLogHours] = useState('6');
   const [logNotes, setLogNotes] = useState('');
 
-  const fetchAllProduction = useCallback(async () => {
-    const [plansRes, assignRes, logsRes, clusterRes] = await Promise.all([
-      apiRequest<ProductionPlan[]>('/api/v1/production/plans?page=1&pageSize=50'),
-      apiRequest<WorkAssignmentRow[]>('/api/v1/production/assignments?page=1&pageSize=50'),
-      apiRequest<WorkLogRow[]>('/api/v1/production/work-logs?page=1&pageSize=50'),
-      apiRequest<ClusterItem[]>('/api/v1/org/clusters'),
+  // Issue Material Form inside Inspect Batch Drawer
+  const [issueMatId, setIssueMatId] = useState('');
+  const [issueLocId, setIssueLocId] = useState('');
+  const [issueQty, setIssueQty] = useState('10');
+
+  const fetchAll = useCallback(async () => {
+    const [pRes, aRes, wRes, cRes, prodRes, artRes, matRes, locRes] = await Promise.all([
+      apiRequest<ProductionPlan[]>('/api/v1/production/plans?pageSize=100'),
+      apiRequest<WorkAssignment[]>('/api/v1/production/assignments?pageSize=100'),
+      apiRequest<WorkLog[]>('/api/v1/production/work-logs?pageSize=100'),
+      apiRequest<ClusterOpt[]>('/api/v1/org/clusters'),
+      apiRequest<ProductOpt[]>('/api/v1/products?pageSize=100').catch(() => ({
+        data: [] as ProductOpt[],
+      })),
+      apiRequest<ArtisanOpt[]>('/api/v1/artisans?pageSize=100').catch(() => ({
+        data: [] as ArtisanOpt[],
+      })),
+      apiRequest<RawMatOpt[]>('/api/v1/inventory/raw-materials').catch(() => ({
+        data: [] as RawMatOpt[],
+      })),
+      apiRequest<LocationOpt[]>('/api/v1/org/locations').catch(() => ({
+        data: [] as LocationOpt[],
+      })),
     ]);
-    const [prodRes, ordRes] = canReadOrders
-      ? await Promise.all([
-          apiRequest<ProductOption[]>('/api/v1/products?page=1&pageSize=100'),
-          apiRequest<SalesOrderOption[]>('/api/v1/sales-orders?page=1&pageSize=100'),
-        ])
-      : [null, null];
-    const [matRes, locRes] = canReadInventory
-      ? await Promise.all([
-          apiRequest<RawMaterialOption[]>('/api/v1/inventory/raw-materials'),
-          apiRequest<LocationOption[]>('/api/v1/org/locations'),
-        ])
-      : [null, null];
-    const artRes = canReadArtisans
-      ? await apiRequest<ArtisanOption[]>('/api/v1/artisans?page=1&pageSize=100')
-      : null;
+    return {
+      plans: pRes.data,
+      assignments: aRes.data,
+      workLogs: wRes.data,
+      clusters: cRes.data,
+      products: prodRes.data,
+      artisans: artRes.data,
+      materials: matRes.data,
+      locations: locRes.data,
+    };
+  }, []);
 
-    return { plansRes, assignRes, logsRes, clusterRes, prodRes, ordRes, matRes, locRes, artRes };
-  }, [canReadArtisans, canReadInventory, canReadOrders]);
+  const applyBundle = useCallback(
+    (bundle: {
+      plans: ProductionPlan[];
+      assignments: WorkAssignment[];
+      workLogs: WorkLog[];
+      clusters: ClusterOpt[];
+      products: ProductOpt[];
+      artisans: ArtisanOpt[];
+      materials: RawMatOpt[];
+      locations: LocationOpt[];
+    }) => {
+      setPlans(bundle.plans);
+      setAssignments(bundle.assignments);
+      setWorkLogs(bundle.workLogs);
+      setClusters(bundle.clusters);
+      setProducts(bundle.products);
+      setArtisans(bundle.artisans);
+      setMaterials(bundle.materials);
+      setLocations(bundle.locations);
 
-  const applyProductionData = useCallback(
-    (payload: Awaited<ReturnType<typeof fetchAllProduction>>) => {
-      setPlans(payload.plansRes.data);
-      setAssignments(payload.assignRes.data);
-      setWorkLogs(payload.logsRes.data);
-      setClusters(payload.clusterRes.data);
-
-      const firstPlan = payload.plansRes.data[0];
-      if (firstPlan) setBatchPlanId((prev) => prev || firstPlan.id);
-      const allBatchesList = payload.plansRes.data.flatMap((p) => p.batches);
-      const activeBatches = allBatchesList.filter(
-        (b) => b.status !== 'COMPLETED' && b.status !== 'CANCELLED',
+      const allBatches = bundle.plans.flatMap((p) => p.batches);
+      setPlanClusterId((prev) => prev || bundle.clusters[0]?.id || '');
+      setBatchPlanId((prev) => prev || bundle.plans[0]?.id || '');
+      setBatchProductId((prev) => prev || bundle.products[0]?.id || '');
+      setBatchClusterId((prev) => prev || bundle.clusters[0]?.id || '');
+      setAssignBatchId((prev) => prev || allBatches[0]?.id || '');
+      setAssignArtisanId((prev) => prev || bundle.artisans[0]?.id || '');
+      setLogAssignmentId((prev) => prev || bundle.assignments[0]?.id || '');
+      setIssueMatId((prev) => prev || bundle.materials[0]?.id || '');
+      setIssueLocId((prev) => prev || bundle.locations[0]?.id || '');
+      setSelectedBatch((prev) =>
+        prev ? (allBatches.find((b) => b.id === prev.id) ?? prev) : null,
       );
-      const defaultBatch = activeBatches[0] ?? allBatchesList[0];
-      if (defaultBatch) {
-        setIssueBatchId((prev) => prev || defaultBatch.id);
-        setAssignBatchId((prev) => prev || defaultBatch.id);
-      }
-      const firstAssign = payload.assignRes.data[0];
-      if (firstAssign) setLogAssignmentId((prev) => prev || firstAssign.id);
-      const firstCluster = payload.clusterRes.data[0];
-      if (firstCluster) setPlanClusterId((prev) => prev || firstCluster.id);
-
-      if (payload.prodRes) {
-        setProducts(payload.prodRes.data);
-        const firstProd = payload.prodRes.data[0];
-        if (firstProd) setBatchProductId((prev) => prev || firstProd.id);
-      }
-      if (payload.ordRes) setOrders(payload.ordRes.data);
-      if (payload.matRes) {
-        setMaterials(payload.matRes.data);
-        const firstMat = payload.matRes.data[0];
-        if (firstMat) setIssueMaterialId((prev) => prev || firstMat.id);
-      }
-      if (payload.locRes) {
-        setLocations(payload.locRes.data);
-        const firstLoc = payload.locRes.data[0];
-        if (firstLoc) setIssueLocationId((prev) => prev || firstLoc.id);
-      }
-      if (payload.artRes) {
-        setArtisans(payload.artRes.data);
-        const firstArt = payload.artRes.data[0];
-        if (firstArt) setAssignArtisanId((prev) => prev || firstArt.id);
-      }
     },
     [],
   );
 
-  const loadProductionData = useCallback(async () => {
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchAllProduction();
-      applyProductionData(data);
+      applyBundle(await fetchAll());
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load production data.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load production floor.');
     } finally {
       setLoading(false);
     }
-  }, [applyProductionData, fetchAllProduction]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
     async function run(): Promise<void> {
       try {
-        const data = await fetchAllProduction();
+        const bundle = await fetchAll();
         if (!cancelled) {
-          applyProductionData(data);
+          applyBundle(bundle);
           setError(null);
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setError(err instanceof ApiClientError ? err.message : 'Failed to load production data.');
+          setError(
+            err instanceof ApiClientError ? err.message : 'Failed to load production floor.',
+          );
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -253,108 +264,115 @@ export function ProductionPage() {
     return () => {
       cancelled = true;
     };
-  }, [applyProductionData, fetchAllProduction]);
+  }, [applyBundle, fetchAll]);
 
   async function handleCreatePlan(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/production/plans', {
         method: 'POST',
         body: JSON.stringify({
-          planNumber: planNumber.trim(),
-          ...(planClusterId ? { clusterId: planClusterId } : {}),
-          ...(planOrderId ? { salesOrderId: planOrderId } : {}),
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          planNumber,
+          clusterId: planClusterId || undefined,
+          plannedStartDate: planStartDate || undefined,
+          notes: planNotes || undefined,
         }),
       });
       setPlanNumber(suggestDocCode('PLAN'));
-      setNotes('');
-      setSuccess('Production plan created.');
-      await loadProductionData();
+      setPlanNotes('');
+      setDrawer(null);
+      setFeedback('Production plan scheduled.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create production plan.');
-    }
-  }
-
-  async function handlePlanStatus(id: string, status: string): Promise<void> {
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest(`/api/v1/production/plans/${id}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
-      setSuccess(`Production plan moved to ${status}.`);
-      await loadProductionData();
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to update plan status.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create plan.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleCreateBatch(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/production/batches', {
         method: 'POST',
         body: JSON.stringify({
-          batchNumber: batchNumber.trim(),
+          batchNumber,
           productionPlanId: batchPlanId,
           productId: batchProductId,
-          ...(batchClusterId ? { clusterId: batchClusterId } : {}),
+          clusterId: batchClusterId || undefined,
           targetQuantity: batchTargetQty,
         }),
       });
-      setBatchNumber(suggestDocCode('BATCH'));
-      setSuccess('Production batch created.');
-      await loadProductionData();
+      setBatchNumber(suggestDocCode('BAT'));
+      setDrawer(null);
+      setFeedback('Production batch launched.');
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to create batch.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  async function handleBatchStatus(id: string, status: string): Promise<void> {
+  async function handleTransitionPlan(id: string, status: string): Promise<void> {
     setError(null);
-    setSuccess(null);
+    try {
+      await apiRequest(`/api/v1/production/plans/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      setFeedback(`Plan transitioned to ${status.replaceAll('_', ' ')}.`);
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to update plan.');
+    }
+  }
+
+  async function handleTransitionBatch(id: string, status: string): Promise<void> {
+    setError(null);
     try {
       await apiRequest(`/api/v1/production/batches/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      setSuccess(`Batch status updated to ${status}.`);
-      await loadProductionData();
+      setFeedback(`Batch status updated to ${status.replaceAll('_', ' ')}.`);
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to update batch status.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to update batch.');
     }
   }
 
   async function handleIssueMaterial(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    if (!selectedBatch) return;
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
-      await apiRequest(`/api/v1/production/batches/${issueBatchId}/issue-material`, {
+      await apiRequest(`/api/v1/production/batches/${selectedBatch.id}/issue-material`, {
         method: 'POST',
         body: JSON.stringify({
-          rawMaterialId: issueMaterialId,
-          locationId: issueLocationId,
+          rawMaterialId: issueMatId,
+          locationId: issueLocId,
           quantity: issueQty,
         }),
       });
-      setIssueQty('');
-      setSuccess('Raw material issued to production batch.');
+      setFeedback(`Raw material issued to ${selectedBatch.batchNumber}.`);
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to issue material.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleCreateAssignment(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/production/assignments', {
         method: 'POST',
@@ -364,18 +382,20 @@ export function ProductionPage() {
           assignedQuantity: assignQty,
         }),
       });
-      setAssignQty('');
-      setSuccess('Work assignment created.');
-      await loadProductionData();
+      setDrawer(null);
+      setFeedback('Craftsperson assigned to batch.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create work assignment.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create assignment.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleRecordWorkLog(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
     try {
       await apiRequest('/api/v1/production/work-logs', {
         method: 'POST',
@@ -383,443 +403,808 @@ export function ProductionPage() {
           workAssignmentId: logAssignmentId,
           workDate: logDate,
           quantityCompleted: logQty,
-          ...(logHours.trim() ? { hoursWorked: logHours.trim() } : {}),
-          ...(logNotes.trim() ? { notes: logNotes.trim() } : {}),
+          hoursWorked: logHours || undefined,
+          notes: logNotes || undefined,
         }),
       });
-      setLogQty('');
-      setLogHours('');
       setLogNotes('');
-      setSuccess('Work log recorded and batch produced quantity updated.');
-      await loadProductionData();
+      setDrawer(null);
+      setFeedback('Artisan production output logged.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to record work log.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to log work output.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   const allBatches = plans.flatMap((p) => p.batches);
-  const openBatches = allBatches.filter(
-    (b) => b.status !== 'COMPLETED' && b.status !== 'CANCELLED',
+  const totalTarget = allBatches.reduce((s, b) => s + Number(b.targetQuantity), 0);
+  const totalProduced = allBatches.reduce((s, b) => s + Number(b.producedQuantity), 0);
+  const completedCount = allBatches.filter((b) => b.status === 'COMPLETED').length;
+
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredBatches = allBatches.filter((b) => {
+    const matchesStatus = statusFilter === 'ALL' || b.status === statusFilter;
+    const matchesQuery =
+      !normalizedSearch ||
+      b.batchNumber.toLowerCase().includes(normalizedSearch) ||
+      b.product.name.toLowerCase().includes(normalizedSearch) ||
+      (b.cluster?.name ?? '').toLowerCase().includes(normalizedSearch);
+    return matchesStatus && matchesQuery;
+  });
+
+  const filteredPlans = plans.filter(
+    (p) =>
+      !normalizedSearch ||
+      p.planNumber.toLowerCase().includes(normalizedSearch) ||
+      (p.cluster?.name ?? '').toLowerCase().includes(normalizedSearch),
   );
+
+  const batchColumns: Column<ProductionBatch>[] = [
+    {
+      key: 'batch',
+      header: 'Batch #',
+      render: (b) => <strong className="mono">{b.batchNumber}</strong>,
+    },
+    {
+      key: 'product',
+      header: 'Craft SKU',
+      render: (b) => (
+        <div>
+          <span className="cell-title">{b.product.name}</span>
+          <span className="cell-sub mono">{b.product.sku}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'cluster',
+      header: 'Cluster Hub',
+      render: (b) => b.cluster?.name ?? 'Central',
+    },
+    {
+      key: 'progress',
+      header: 'Output Progress',
+      render: (b) => {
+        const target = Number(b.targetQuantity);
+        const prod = Number(b.producedQuantity);
+        const pct = target > 0 ? Math.min(100, Math.round((prod / target) * 100)) : 0;
+        return (
+          <div style={{ minWidth: 145 }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontSize: '0.78rem',
+                marginBottom: '0.25rem',
+              }}
+            >
+              <span className="mono">
+                {prod} / {target}
+              </span>
+              <strong>{pct}%</strong>
+            </div>
+            <div className="hbar-track" style={{ height: 6 }}>
+              <div
+                className="hbar-fill"
+                style={{ width: `${String(pct)}%`, backgroundColor: '#1d6b4a' }}
+              />
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (b) => <StatusBadge status={b.status} />,
+    },
+    {
+      key: 'act',
+      header: 'Actions',
+      render: (b) => {
+        const next = NEXT_BATCH_STATUS[b.status];
+        return (
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setSelectedBatch(b);
+                setDrawer('inspect-batch');
+              }}
+            >
+              <IconEye size={13} /> Issue / Docs
+            </button>
+            {canWrite && next && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  void handleTransitionBatch(b.id, next);
+                }}
+              >
+                {next.replaceAll('_', ' ')}
+              </button>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
+
+  const planColumns: Column<ProductionPlan>[] = [
+    {
+      key: 'plan',
+      header: 'Plan #',
+      render: (p) => <strong className="mono">{p.planNumber}</strong>,
+    },
+    { key: 'cluster', header: 'Cluster Hub', render: (p) => p.cluster?.name ?? 'All Hubs' },
+    {
+      key: 'so',
+      header: 'Linked Order',
+      render: (p) =>
+        p.salesOrder ? <span className="mono">{p.salesOrder.orderNumber}</span> : '—',
+    },
+    { key: 'batches', header: 'Batches', render: (p) => p.batches.length },
+    { key: 'status', header: 'Status', render: (p) => <StatusBadge status={p.status} /> },
+    {
+      key: 'act',
+      header: 'Actions',
+      render: (p) => {
+        const next = NEXT_PLAN_STATUS[p.status];
+        return canWrite && next ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              void handleTransitionPlan(p.id, next);
+            }}
+          >
+            Mark {next.replaceAll('_', ' ')}
+          </button>
+        ) : null;
+      },
+    },
+  ];
+
+  const assignColumns: Column<WorkAssignment>[] = [
+    {
+      key: 'artisan',
+      header: 'Craftsperson',
+      render: (a) => (
+        <div>
+          <span className="cell-title">{a.artisan.fullName}</span>
+          <span className="cell-sub mono">{a.artisan.artisanCode}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'batch',
+      header: 'Batch & SKU',
+      render: (a) => (
+        <div>
+          <span className="cell-title mono">{a.productionBatch.batchNumber}</span>
+          <span className="cell-sub">{a.productionBatch.product.name}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'qty',
+      header: 'Assigned / Logged',
+      render: (a) => {
+        const logged = a.workLogs.reduce((s, l) => s + Number(l.quantityCompleted), 0);
+        return (
+          <span className="mono">
+            {logged} / {a.assignedQuantity} units
+          </span>
+        );
+      },
+    },
+    { key: 'status', header: 'Status', render: (a) => <StatusBadge status={a.status} /> },
+  ];
+
+  const logColumns: Column<WorkLog>[] = [
+    {
+      key: 'date',
+      header: 'Work Date',
+      render: (l) => new Date(l.workDate).toLocaleDateString(),
+    },
+    {
+      key: 'art',
+      header: 'Artisan',
+      render: (l) => (
+        <div>
+          <span className="cell-title">{l.artisan.fullName}</span>
+          <span className="cell-sub mono">{l.artisan.artisanCode}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'bat',
+      header: 'Batch #',
+      render: (l) => <span className="mono">{l.productionBatch.batchNumber}</span>,
+    },
+    {
+      key: 'qty',
+      header: 'Completed Qty',
+      render: (l) => <strong className="mono">{l.quantityCompleted}</strong>,
+    },
+    {
+      key: 'hrs',
+      header: 'Hours',
+      render: (l) => (l.hoursWorked ? `${l.hoursWorked} hrs` : '—'),
+    },
+  ];
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-head">
         <div>
-          <h1>Cluster Production, Batches & Shop-Floor Work Logs</h1>
-          <p>
-            Schedule plans across craft clusters, issue materials from stores, assign batches to
-            artisans, and log daily output.
+          <span className="page-eyebrow">
+            <IconProduction size={12} /> Shop-Floor Execution
+          </span>
+          <h1>Production Plans &amp; Cluster Batches</h1>
+          <p className="page-subtitle">
+            Schedule workshop batches, issue raw materials cleanly to floor lines, and record
+            artisan output.
           </p>
         </div>
+
         <div className="page-actions">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={allBatches.length === 0}
+            className="btn btn-secondary"
             onClick={() => {
               downloadCsv(
                 'kottravai-production-batches.csv',
-                ['Batch #', 'Product', 'Cluster', 'Status', 'Target', 'Produced'],
-                allBatches.map((b) => [
+                ['Batch Number', 'Product', 'Cluster', 'Target Qty', 'Produced Qty', 'Status'],
+                filteredBatches.map((b) => [
                   b.batchNumber,
-                  b.product?.name ?? '-',
-                  b.cluster?.name ?? '-',
-                  b.status,
+                  b.product.name,
+                  b.cluster?.name ?? 'Central',
                   b.targetQuantity,
                   b.producedQuantity,
+                  b.status,
                 ]),
               );
             }}
           >
-            Export Batches CSV
+            <IconDownload size={15} /> Export CSV
           </button>
+          {canWrite && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-log');
+                }}
+              >
+                <IconPlus size={15} /> Log Output
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-assign');
+                }}
+              >
+                <IconPlus size={15} /> Assign Artisan
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-plan');
+                }}
+              >
+                <IconPlus size={15} /> New Plan
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDrawer('new-batch');
+                }}
+              >
+                <IconPlus size={15} /> Launch Batch
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="tabs">
+      <AlertBanner kind="error" message={error} />
+      <AlertBanner kind="success" message={feedback} />
+
+      <div className="kpi-grid">
+        <KpiCard
+          label="Active Production Plans"
+          tone="brand"
+          icon={<IconProduction size={16} />}
+          value={plans.length}
+          sub={`${String(allBatches.length)} total batches linked`}
+        />
+        <KpiCard
+          label="Batch Output Progress"
+          tone="success"
+          value={`${String(totalProduced)} / ${String(totalTarget)}`}
+          sub={`${String(completedCount)} batches completed`}
+        />
+        <KpiCard
+          label="Workshop Assignments"
+          value={assignments.length}
+          sub="Artisan tasks assigned"
+        />
+        <KpiCard
+          label="Verified Output Logs"
+          value={workLogs.length}
+          sub="Daily craft completions"
+        />
+      </div>
+
+      <div className="pill-tabs" role="tablist">
         <button
           type="button"
-          className={tab === 'plans' ? 'active' : ''}
-          onClick={() => {
-            setTab('plans');
-          }}
-        >
-          Production Plans ({plans.length})
-        </button>
-        <button
-          type="button"
-          className={tab === 'batches' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'batches'}
+          className={`pill-tab ${tab === 'batches' ? 'active' : ''}`}
           onClick={() => {
             setTab('batches');
           }}
         >
-          Batches ({allBatches.length})
+          Production Batches <span className="pill-count">{allBatches.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'assignments' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'plans'}
+          className={`pill-tab ${tab === 'plans' ? 'active' : ''}`}
+          onClick={() => {
+            setTab('plans');
+          }}
+        >
+          Production Plans <span className="pill-count">{plans.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'assignments'}
+          className={`pill-tab ${tab === 'assignments' ? 'active' : ''}`}
           onClick={() => {
             setTab('assignments');
           }}
         >
-          Work Assignments ({assignments.length})
+          Assignments <span className="pill-count">{assignments.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'work-logs' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'logs'}
+          className={`pill-tab ${tab === 'logs' ? 'active' : ''}`}
           onClick={() => {
-            setTab('work-logs');
+            setTab('logs');
           }}
         >
-          Work Logs ({workLogs.length})
+          Work Logs <span className="pill-count">{workLogs.length}</span>
         </button>
       </div>
 
-      <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
+      <section className="panel">
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter production records"
+                placeholder="Search batch #, plan #, craft SKU, or hub..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+            {tab === 'batches' && (
+              <select
+                className="filter-select"
+                aria-label="Filter batch status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                }}
+              >
+                <option value="ALL">All Batch Statuses</option>
+                <option value="PLANNED">Planned</option>
+                <option value="IN_PROGRESS">In Progress</option>
+                <option value="COMPLETED">Completed</option>
+                <option value="HOLD">On Hold</option>
+              </select>
+            )}
+          </div>
+        </div>
 
-      {tab === 'plans' && canWrite && (
+        {tab === 'batches' && (
+          <DataTable
+            columns={batchColumns}
+            rows={filteredBatches}
+            rowKey={(b) => b.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No production batches match your filters."
+          />
+        )}
+        {tab === 'plans' && (
+          <DataTable
+            columns={planColumns}
+            rows={filteredPlans}
+            rowKey={(p) => p.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No production plans created yet."
+          />
+        )}
+        {tab === 'assignments' && (
+          <DataTable
+            columns={assignColumns}
+            rows={assignments}
+            rowKey={(a) => a.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No artisan assignments recorded yet."
+          />
+        )}
+        {tab === 'logs' && (
+          <DataTable
+            columns={logColumns}
+            rows={workLogs}
+            rowKey={(l) => l.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No artisan work logs recorded yet."
+          />
+        )}
+      </section>
+
+      {/* Drawer: New Plan */}
+      <Drawer
+        open={drawer === 'new-plan'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Schedule Production Plan"
+        subtitle="Define manufacturing cluster and start horizon."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="plan-form" className="btn" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Create Plan'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="plan-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreatePlan(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>New Production Plan</h3>
           <div className="form-grid">
-            <label className="field">
-              Plan Number *
+            <div>
+              <label htmlFor="pl-num">Plan Number</label>
               <input
+                id="pl-num"
+                className="mono"
                 required
                 value={planNumber}
                 onChange={(e) => {
                   setPlanNumber(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Artisan Cluster
-              <select
-                value={planClusterId}
-                onChange={(e) => {
-                  setPlanClusterId(e.target.value);
-                }}
-              >
-                <option value="">All / Multi-Cluster</option>
-                {clusters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {canReadOrders && (
-              <label className="field">
-                Linked Sales Order
-                <select
-                  value={planOrderId}
-                  onChange={(e) => {
-                    setPlanOrderId(e.target.value);
-                  }}
-                >
-                  <option value="">Stock Replenishment (No SO)</option>
-                  {orders.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.orderNumber} {o.customer ? `— ${o.customer.name}` : ''} ({o.status})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className="field">
-              Notes
+            </div>
+            <div>
+              <label htmlFor="pl-start">Planned Start</label>
               <input
-                placeholder="Batch shift or delivery milestone"
-                value={notes}
+                id="pl-start"
+                type="date"
+                value={planStartDate}
                 onChange={(e) => {
-                  setNotes(e.target.value);
+                  setPlanStartDate(e.target.value);
                 }}
               />
-            </label>
-          </div>
-          <button type="submit" className="btn">
-            Create Plan
-          </button>
-        </form>
-      )}
-
-      {tab === 'batches' && canWrite && (
-        <div className="grid-two">
-          <form
-            className="card"
-            onSubmit={(e) => {
-              void handleCreateBatch(e);
-            }}
-          >
-            <h3 style={{ marginTop: 0 }}>New Production Batch</h3>
-            <div className="form-grid">
-              <label className="field">
-                Batch Number *
-                <input
-                  required
-                  value={batchNumber}
-                  onChange={(e) => {
-                    setBatchNumber(e.target.value);
-                  }}
-                />
-              </label>
-              <label className="field">
-                Production Plan *
-                <select
-                  required
-                  value={batchPlanId}
-                  onChange={(e) => {
-                    setBatchPlanId(e.target.value);
-                  }}
-                >
-                  <option value="">Select plan...</option>
-                  {plans.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.planNumber} ({p.status})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Product *
-                <select
-                  required
-                  value={batchProductId}
-                  onChange={(e) => {
-                    setBatchProductId(e.target.value);
-                  }}
-                >
-                  <option value="">Select product...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.sku} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Cluster
-                <select
-                  value={batchClusterId}
-                  onChange={(e) => {
-                    setBatchClusterId(e.target.value);
-                  }}
-                >
-                  <option value="">Inherit from plan</option>
-                  {clusters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} — {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Target Quantity *
-                <input
-                  type="number"
-                  min="1"
-                  step="0.001"
-                  required
-                  value={batchTargetQty}
-                  onChange={(e) => {
-                    setBatchTargetQty(e.target.value);
-                  }}
-                />
-              </label>
             </div>
-            <button type="submit" className="btn" disabled={!batchPlanId || !batchProductId}>
-              Create Batch
-            </button>
-          </form>
-
-          {canReadInventory && (
-            <form
-              className="card"
-              onSubmit={(e) => {
-                void handleIssueMaterial(e);
+          </div>
+          <div>
+            <label htmlFor="pl-cluster">Manufacturing Cluster</label>
+            <select
+              id="pl-cluster"
+              value={planClusterId}
+              onChange={(e) => {
+                setPlanClusterId(e.target.value);
               }}
             >
-              <h3 style={{ marginTop: 0 }}>Issue Raw Material to Batch</h3>
-              <div className="form-grid">
-                <label className="field">
-                  Active Batch *
-                  <select
-                    required
-                    value={issueBatchId}
-                    onChange={(e) => {
-                      setIssueBatchId(e.target.value);
-                    }}
-                  >
-                    <option value="">Select batch...</option>
-                    {openBatches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.batchNumber} {b.product ? `— ${b.product.name}` : ''} ({b.status})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  Raw Material *
-                  <select
-                    required
-                    value={issueMaterialId}
-                    onChange={(e) => {
-                      setIssueMaterialId(e.target.value);
-                    }}
-                  >
-                    <option value="">Select material...</option>
-                    {materials.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.sku} — {m.name} ({m.unitOfMeasure})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  Source Store Location *
-                  <select
-                    required
-                    value={issueLocationId}
-                    onChange={(e) => {
-                      setIssueLocationId(e.target.value);
-                    }}
-                  >
-                    <option value="">Select location...</option>
-                    {locations.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.code} — {l.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  Issue Quantity *
-                  <input
-                    type="number"
-                    min="0.001"
-                    step="0.001"
-                    required
-                    value={issueQty}
-                    onChange={(e) => {
-                      setIssueQty(e.target.value);
-                    }}
-                  />
-                </label>
-              </div>
-              <button
-                type="submit"
-                className="btn"
-                disabled={!issueBatchId || !issueMaterialId || !issueLocationId}
-              >
-                Issue Material
-              </button>
-            </form>
-          )}
-        </div>
-      )}
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="pl-notes">Workshop Notes</label>
+            <textarea
+              id="pl-notes"
+              rows={2}
+              value={planNotes}
+              onChange={(e) => {
+                setPlanNotes(e.target.value);
+              }}
+            />
+          </div>
+        </form>
+      </Drawer>
 
-      {tab === 'assignments' && canWrite && (
+      {/* Drawer: Launch Batch */}
+      <Drawer
+        open={drawer === 'new-batch'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Launch Production Batch"
+        subtitle="Bind craft SKU and target units to a scheduled plan."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="batch-form" className="btn" disabled={submitting}>
+              {submitting ? 'Launching...' : 'Launch Batch'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="batch-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            void handleCreateBatch(e);
+          }}
+        >
+          <div className="form-grid">
+            <div>
+              <label htmlFor="b-num">Batch Number</label>
+              <input
+                id="b-num"
+                className="mono"
+                required
+                value={batchNumber}
+                onChange={(e) => {
+                  setBatchNumber(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="b-qty">Target Quantity</label>
+              <input
+                id="b-qty"
+                type="number"
+                step="1"
+                min="1"
+                required
+                value={batchTargetQty}
+                onChange={(e) => {
+                  setBatchTargetQty(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="b-plan">Production Plan</label>
+            <select
+              id="b-plan"
+              required
+              value={batchPlanId}
+              onChange={(e) => {
+                setBatchPlanId(e.target.value);
+              }}
+            >
+              {plans.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.planNumber} ({p.cluster?.code ?? 'ALL'})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="b-prod">Product SKU</label>
+            <select
+              id="b-prod"
+              required
+              value={batchProductId}
+              onChange={(e) => {
+                setBatchProductId(e.target.value);
+              }}
+            >
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.sku})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="b-cluster">Assigned Cluster Hub</label>
+            <select
+              id="b-cluster"
+              value={batchClusterId}
+              onChange={(e) => {
+                setBatchClusterId(e.target.value);
+              }}
+            >
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Drawer: Assign Artisan */}
+      <Drawer
+        open={drawer === 'new-assign'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Assign Artisan to Batch"
+        subtitle="Allocate production quota to an active craftsperson."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="assign-form" className="btn" disabled={submitting}>
+              {submitting ? 'Assigning...' : 'Assign Work'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="assign-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateAssignment(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Assign Batch Work to Artisan</h3>
-          <div className="form-grid">
-            <label className="field">
-              Production Batch *
-              <select
-                required
-                value={assignBatchId}
-                onChange={(e) => {
-                  setAssignBatchId(e.target.value);
-                }}
-              >
-                <option value="">Select batch...</option>
-                {openBatches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.batchNumber} {b.product ? `— ${b.product.name}` : ''} (Target:{' '}
-                    {b.targetQuantity})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Artisan *
-              <select
-                required
-                value={assignArtisanId}
-                onChange={(e) => {
-                  setAssignArtisanId(e.target.value);
-                }}
-              >
-                <option value="">Select artisan...</option>
-                {artisans.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.artisanCode} — {a.fullName} {a.cluster ? `(${a.cluster.code})` : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Assigned Quantity *
-              <input
-                type="number"
-                min="1"
-                step="0.001"
-                required
-                value={assignQty}
-                onChange={(e) => {
-                  setAssignQty(e.target.value);
-                }}
-              />
-            </label>
+          <div>
+            <label htmlFor="as-bat">Batch</label>
+            <select
+              id="as-bat"
+              required
+              value={assignBatchId}
+              onChange={(e) => {
+                setAssignBatchId(e.target.value);
+              }}
+            >
+              {allBatches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.batchNumber} — {b.product.name}
+                </option>
+              ))}
+            </select>
           </div>
-          <button type="submit" className="btn" disabled={!assignBatchId || !assignArtisanId}>
-            Assign Work
-          </button>
+          <div>
+            <label htmlFor="as-art">Artisan</label>
+            <select
+              id="as-art"
+              required
+              value={assignArtisanId}
+              onChange={(e) => {
+                setAssignArtisanId(e.target.value);
+              }}
+            >
+              {artisans.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.fullName} ({a.artisanCode})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="as-qty">Assigned Units</label>
+            <input
+              id="as-qty"
+              type="number"
+              step="1"
+              min="1"
+              required
+              value={assignQty}
+              onChange={(e) => {
+                setAssignQty(e.target.value);
+              }}
+            />
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'work-logs' && canWrite && (
+      {/* Drawer: Record Work Log */}
+      <Drawer
+        open={drawer === 'new-log'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Log Artisan Production Output"
+        subtitle="Updates completed batch quantities & workshop productivity."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="log-form" className="btn" disabled={submitting}>
+              {submitting ? 'Logging...' : 'Save Work Log'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="log-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleRecordWorkLog(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Record Completed Work Log</h3>
+          <div>
+            <label htmlFor="wl-as">Work Assignment</label>
+            <select
+              id="wl-as"
+              required
+              value={logAssignmentId}
+              onChange={(e) => {
+                setLogAssignmentId(e.target.value);
+              }}
+            >
+              {assignments.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.artisan.fullName} · {a.productionBatch.batchNumber} (Target{' '}
+                  {a.assignedQuantity})
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="form-grid">
-            <label className="field">
-              Work Assignment *
-              <select
-                required
-                value={logAssignmentId}
-                onChange={(e) => {
-                  setLogAssignmentId(e.target.value);
-                }}
-              >
-                <option value="">Select assignment...</option>
-                {assignments
-                  .filter((a) => a.status !== 'COMPLETED' && a.status !== 'CANCELLED')
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.productionBatch.batchNumber} — {a.artisan.fullName} (Assigned:{' '}
-                      {a.assignedQuantity})
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label className="field">
-              Work Date *
+            <div>
+              <label htmlFor="wl-date">Work Date</label>
               <input
+                id="wl-date"
                 type="date"
                 required
                 value={logDate}
@@ -827,264 +1212,145 @@ export function ProductionPage() {
                   setLogDate(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Quantity Completed *
+            </div>
+            <div>
+              <label htmlFor="wl-qty">Units Completed</label>
               <input
+                id="wl-qty"
                 type="number"
-                min="0.001"
-                step="0.001"
+                step="1"
+                min="1"
                 required
                 value={logQty}
                 onChange={(e) => {
                   setLogQty(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Hours Worked
-              <input
-                type="number"
-                min="0.5"
-                step="0.5"
-                value={logHours}
-                onChange={(e) => {
-                  setLogHours(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Notes
-              <input
-                value={logNotes}
-                onChange={(e) => {
-                  setLogNotes(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn" disabled={!logAssignmentId}>
-            Record Work Log
-          </button>
+          <div>
+            <label htmlFor="wl-hrs">Hours Worked</label>
+            <input
+              id="wl-hrs"
+              type="number"
+              step="0.5"
+              min="0.5"
+              value={logHours}
+              onChange={(e) => {
+                setLogHours(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label htmlFor="wl-notes">Notes</label>
+            <input
+              id="wl-notes"
+              value={logNotes}
+              onChange={(e) => {
+                setLogNotes(e.target.value);
+              }}
+            />
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      <div className="card">
-        {tab === 'plans' && (
-          <DataTable
-            columns={[
-              { key: 'num', header: 'Plan #', render: (r) => <strong>{r.planNumber}</strong> },
-              {
-                key: 'cluster',
-                header: 'Cluster',
-                render: (r) => (r.cluster ? `${r.cluster.code} — ${r.cluster.name}` : 'All'),
-              },
-              {
-                key: 'so',
-                header: 'Sales Order',
-                render: (r) => r.salesOrder?.orderNumber ?? 'Stock Build',
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-              { key: 'batches', header: 'Batches', render: (r) => r.batches.length },
-              ...(canWrite
-                ? [
-                    {
-                      key: 'act',
-                      header: 'Workflow',
-                      render: (r: ProductionPlan) => (
-                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                          {r.status === 'DRAFT' && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handlePlanStatus(r.id, 'SCHEDULED');
-                              }}
-                            >
-                              Schedule
-                            </button>
-                          )}
-                          {r.status === 'SCHEDULED' && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handlePlanStatus(r.id, 'IN_PROGRESS');
-                              }}
-                            >
-                              Start Plan
-                            </button>
-                          )}
-                          {r.status === 'IN_PROGRESS' && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handlePlanStatus(r.id, 'COMPLETED');
-                              }}
-                            >
-                              Complete
-                            </button>
-                          )}
-                        </div>
-                      ),
-                    },
-                  ]
-                : []),
-            ]}
-            rows={plans}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-
-        {tab === 'batches' && (
-          <DataTable
-            columns={[
-              { key: 'num', header: 'Batch #', render: (r) => <strong>{r.batchNumber}</strong> },
-              { key: 'prod', header: 'Product', render: (r) => r.product?.name ?? '-' },
-              { key: 'cl', header: 'Cluster', render: (r) => r.cluster?.name ?? '-' },
-              {
-                key: 'prog',
-                header: 'Output Progress',
-                render: (r) => {
-                  const t = Number(r.targetQuantity || 0);
-                  const p = Number(r.producedQuantity || 0);
-                  const pct = t > 0 ? Math.round((p / t) * 100) : 0;
-                  return (
-                    <div style={{ minWidth: '160px' }}>
-                      <ProgressBarRow
-                        label={`${r.producedQuantity} / ${r.targetQuantity}`}
-                        valueLabel={`${String(pct)}%`}
-                        percent={pct}
-                        tone={
-                          r.status === 'HOLD'
-                            ? 'warning'
-                            : r.status === 'COMPLETED'
-                              ? 'success'
-                              : 'primary'
-                        }
-                      />
+      {/* Drawer: Inspect Batch -> Issue Materials & Proof Docs */}
+      <Drawer
+        open={drawer === 'inspect-batch' && selectedBatch !== null}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        size="lg"
+        title={selectedBatch ? `Batch ${selectedBatch.batchNumber}` : 'Batch Workspace'}
+        subtitle={
+          selectedBatch
+            ? `${selectedBatch.product.name} · ${selectedBatch.cluster?.name ?? 'Central'}`
+            : ''
+        }
+      >
+        {selectedBatch && (
+          <div className="form-stack">
+            {canWrite &&
+              selectedBatch.status !== 'COMPLETED' &&
+              selectedBatch.status !== 'CANCELLED' && (
+                <section className="panel" style={{ marginBottom: 0 }}>
+                  <div className="panel-head">
+                    <div>
+                      <h3>Issue Raw Material to Batch</h3>
+                      <p>Deducts BOM inputs cleanly from cluster warehouse balance.</p>
                     </div>
-                  );
-                },
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-              ...(canWrite
-                ? [
-                    {
-                      key: 'act',
-                      header: 'Controls',
-                      render: (r: ProductionBatch) => (
-                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                          {(r.status === 'PLANNED' || r.status === 'HOLD') && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                void handleBatchStatus(r.id, 'IN_PROGRESS');
-                              }}
-                            >
-                              {r.status === 'HOLD' ? 'Resume' : 'Start'}
-                            </button>
-                          )}
-                          {r.status === 'IN_PROGRESS' && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  void handleBatchStatus(r.id, 'HOLD');
-                                }}
-                              >
-                                Hold
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  void handleBatchStatus(r.id, 'COMPLETED');
-                                }}
-                              >
-                                Complete
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      ),
-                    },
-                  ]
-                : []),
-            ]}
-            rows={allBatches}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
+                  </div>
+                  <form
+                    className="form-stack"
+                    onSubmit={(e) => {
+                      void handleIssueMaterial(e);
+                    }}
+                  >
+                    <div>
+                      <label htmlFor="im-mat">Raw Material</label>
+                      <select
+                        id="im-mat"
+                        required
+                        value={issueMatId}
+                        onChange={(e) => {
+                          setIssueMatId(e.target.value);
+                        }}
+                      >
+                        {materials.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.sku})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="form-grid">
+                      <div>
+                        <label htmlFor="im-loc">Source Warehouse</label>
+                        <select
+                          id="im-loc"
+                          required
+                          value={issueLocId}
+                          onChange={(e) => {
+                            setIssueLocId(e.target.value);
+                          }}
+                        >
+                          {locations.map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.name} ({l.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="im-qty">Issue Quantity</label>
+                        <input
+                          id="im-qty"
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          value={issueQty}
+                          onChange={(e) => {
+                            setIssueQty(e.target.value);
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <button type="submit" className="btn" disabled={submitting}>
+                      {submitting ? 'Issuing...' : 'Post Material Issue'}
+                    </button>
+                  </form>
+                </section>
+              )}
 
-        {tab === 'assignments' && (
-          <DataTable
-            columns={[
-              {
-                key: 'batch',
-                header: 'Batch #',
-                render: (r) => <strong>{r.productionBatch.batchNumber}</strong>,
-              },
-              {
-                key: 'prod',
-                header: 'Product',
-                render: (r) => r.productionBatch.product?.name ?? '-',
-              },
-              {
-                key: 'art',
-                header: 'Artisan',
-                render: (r) => `${r.artisan.artisanCode} — ${r.artisan.fullName}`,
-              },
-              { key: 'qty', header: 'Assigned Qty', render: (r) => r.assignedQuantity },
-              {
-                key: 'logged',
-                header: 'Logged Qty',
-                render: (r) =>
-                  (r.workLogs ?? [])
-                    .reduce((sum, wl) => sum + Number(wl.quantityCompleted), 0)
-                    .toString(),
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-            ]}
-            rows={assignments}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
+            <DocumentAttachmentsPanel
+              entityType="ProductionBatch"
+              entityId={selectedBatch.id}
+              canWrite={canWrite}
+            />
+          </div>
         )}
-
-        {tab === 'work-logs' && (
-          <DataTable
-            columns={[
-              { key: 'date', header: 'Work Date', render: (r) => r.workDate.slice(0, 10) },
-              {
-                key: 'batch',
-                header: 'Batch #',
-                render: (r) => <strong>{r.productionBatch.batchNumber}</strong>,
-              },
-              {
-                key: 'art',
-                header: 'Artisan',
-                render: (r) => `${r.artisan.artisanCode} — ${r.artisan.fullName}`,
-              },
-              { key: 'qty', header: 'Completed Qty', render: (r) => r.quantityCompleted },
-              { key: 'hrs', header: 'Hours', render: (r) => r.hoursWorked ?? '-' },
-              { key: 'notes', header: 'Notes', render: (r) => r.notes ?? '-' },
-            ]}
-            rows={workLogs}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-          />
-        )}
-      </div>
+      </Drawer>
     </div>
   );
 }

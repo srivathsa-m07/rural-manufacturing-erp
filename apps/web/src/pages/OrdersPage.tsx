@@ -1,12 +1,22 @@
-import type { PaginationMeta } from '@kottravai/shared';
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
-import { DocumentAttachmentsPanel } from '../components/ui/DocumentAttachmentsPanel.tsx';
-import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { downloadCsv, formatInr, suggestDocCode } from '../components/ui/csvExport.ts';
+import { DataTable, type Column } from '../components/ui/DataTable.tsx';
+import { DocumentAttachmentsPanel } from '../components/ui/DocumentAttachmentsPanel.tsx';
+import { Drawer } from '../components/ui/Drawer.tsx';
+import {
+  IconCheck,
+  IconDownload,
+  IconEye,
+  IconOrders,
+  IconPlus,
+  IconPrinter,
+  IconSearch,
+} from '../components/ui/Icons.tsx';
+import { KpiCard } from '../components/ui/KpiCard.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 
 interface Customer {
   id: string;
@@ -29,206 +39,140 @@ interface Product {
   isActive: boolean;
 }
 
-interface SalesOrderLineItem {
+interface OrderDispatch {
   id: string;
+  dispatchNumber: string;
+  dispatchedAt: string;
+  deliveredAt: string | null;
+  quantityDispatched: string;
+  carrier: string | null;
+  trackingNumber: string | null;
+}
+
+interface SalesOrderItem {
+  id: string;
+  productId: string;
   quantity: string;
   unitPrice: string;
   lineTotal: string;
-  product: { id: string; sku: string; name: string; unitOfMeasure: string };
-}
-
-interface OrderDispatchRow {
-  id: string;
-  dispatchNumber: string;
-  dispatchedDate: string;
-  deliveredDate: string | null;
-  carrier: string | null;
-  trackingNumber: string | null;
-  quantityDispatched: string;
-  status: string;
+  product: { sku: string; name: string; unitOfMeasure?: string };
 }
 
 interface SalesOrder {
   id: string;
   orderNumber: string;
   status: string;
-  totalAmount: string;
   orderDate: string;
   dueDate: string | null;
+  totalAmount: string;
   notes: string | null;
-  customer: { id: string; code: string; name: string; phone?: string | null };
-  items?: SalesOrderLineItem[];
-  dispatches?: OrderDispatchRow[];
+  customer: { id: string; code: string; name: string; address?: string | null };
+  items: SalesOrderItem[];
+  dispatches: OrderDispatch[];
 }
 
-interface OrderDraftLine {
-  productId: string;
-  quantity: string;
-  unitPrice: string;
-}
+const NEXT_ORDER_STATUS: Readonly<Record<string, string | undefined>> = {
+  DRAFT: 'CONFIRMED',
+  CONFIRMED: 'IN_PRODUCTION',
+  IN_PRODUCTION: 'FULFILLED',
+};
 
-type Tab = 'orders' | 'customers' | 'products';
+type OrdersTab = 'orders' | 'customers' | 'products';
+type DrawerKind = 'new-order' | 'new-customer' | 'new-product' | 'inspect-order' | null;
 
-function isOrderOverdue(order: SalesOrder): boolean {
-  if (!order.dueDate) return false;
-  if (order.status === 'FULFILLED' || order.status === 'CANCELLED') return false;
-  return new Date(order.dueDate).getTime() < Date.now();
-}
-
-export function OrdersPage({ onAskAi }: { onAskAi?: (prompt: string) => void } = {}) {
+export function OrdersPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('orders:write');
-  const [tab, setTab] = useState<Tab>('orders');
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
+  const [tab, setTab] = useState<OrdersTab>('orders');
+  const [drawer, setDrawer] = useState<DrawerKind>(null);
+  const [selectedOrder, setSelectedOrder] = useState<SalesOrder | null>(null);
+
+  const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<SalesOrder[]>([]);
-  const [meta, setMeta] = useState<PaginationMeta | undefined>(undefined);
-  const [page, setPage] = useState(1);
-  const [statusFilter, setStatusFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const [custCode, setCustCode] = useState('');
+  // Filters
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  // New Order Form
+  const [orderNumber, setOrderNumber] = useState(() => suggestDocCode('SO'));
+  const [customerId, setCustomerId] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [notes, setNotes] = useState('');
+  const [lineProductId, setLineProductId] = useState('');
+  const [lineQty, setLineQty] = useState('10');
+
+  // Dispatch Form inside Inspect Drawer
+  const [dispatchNumber, setDispatchNumber] = useState(() => suggestDocCode('DSP'));
+  const [dispatchQty, setDispatchQty] = useState('');
+  const [dispatchCarrier, setDispatchCarrier] = useState('BlueDart Surface');
+  const [dispatchTracking, setDispatchTracking] = useState('');
+
+  // New Customer Form
+  const [custCode, setCustCode] = useState(() => suggestDocCode('CUST'));
   const [custName, setCustName] = useState('');
   const [custContact, setCustContact] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [custEmail, setCustEmail] = useState('');
   const [custAddress, setCustAddress] = useState('');
 
-  const [prodSku, setProdSku] = useState('');
+  // New Product Form
+  const [prodSku, setProdSku] = useState(() => suggestDocCode('SKU'));
   const [prodName, setProdName] = useState('');
-  const [prodCategory, setProdCategory] = useState('');
-  const [prodUom, setProdUom] = useState('PIECE');
-  const [prodPrice, setProdPrice] = useState('');
+  const [prodCategory, setProdCategory] = useState('Coconut Shell Craft');
+  const [prodUom, setProdUom] = useState('PCS');
+  const [prodPrice, setProdPrice] = useState('450');
 
-  const [orderNumber, setOrderNumber] = useState(() => suggestDocCode('SO'));
-  const [orderCustomerId, setOrderCustomerId] = useState('');
-  const [orderDueDate, setOrderDueDate] = useState('');
-  const [orderNotes, setOrderNotes] = useState('');
-  const [orderLines, setOrderLines] = useState<OrderDraftLine[]>([
-    { productId: '', quantity: '1', unitPrice: '' },
-  ]);
-
-  const [selectedOrder, setSelectedOrder] = useState<SalesOrder | null>(null);
-  const [dispatchNumber, setDispatchNumber] = useState(() => suggestDocCode('DSP'));
-  const [dispatchQty, setDispatchQty] = useState('');
-  const [dispatchCarrier, setDispatchCarrier] = useState('');
-  const [dispatchTracking, setDispatchTracking] = useState('');
-
-  const loadReferenceLookups = useCallback(async () => {
-    try {
-      const [custRes, prodRes] = await Promise.all([
-        apiRequest<Customer[]>('/api/v1/customers?page=1&pageSize=100'),
-        apiRequest<Product[]>('/api/v1/products?page=1&pageSize=100'),
-      ]);
-      setCustomers(custRes.data);
-      setProducts(prodRes.data);
-      const firstCust = custRes.data[0];
-      if (firstCust) setOrderCustomerId((prev) => prev || firstCust.id);
-      const firstProd = prodRes.data[0];
-      if (firstProd) {
-        setOrderLines((prev) =>
-          prev.map((line, idx) =>
-            idx === 0 && !line.productId
-              ? { ...line, productId: firstProd.id, unitPrice: firstProd.standardUnitPrice }
-              : line,
-          ),
-        );
-      }
-    } catch {
-      // ignore background lookup refresh error; main table loader reports errors
-    }
+  const fetchAll = useCallback(async () => {
+    const [oRes, cRes, pRes] = await Promise.all([
+      apiRequest<SalesOrder[]>('/api/v1/sales-orders?pageSize=100'),
+      apiRequest<Customer[]>('/api/v1/customers?pageSize=100'),
+      apiRequest<Product[]>('/api/v1/products?pageSize=100'),
+    ]);
+    return { orders: oRes.data, customers: cRes.data, products: pRes.data };
   }, []);
 
-  const loadData = useCallback(async () => {
+  const applyBundle = useCallback(
+    (bundle: { orders: SalesOrder[]; customers: Customer[]; products: Product[] }) => {
+      setOrders(bundle.orders);
+      setCustomers(bundle.customers);
+      setProducts(bundle.products);
+      setCustomerId((prev) => prev || bundle.customers[0]?.id || '');
+      setLineProductId((prev) => prev || bundle.products[0]?.id || '');
+      setSelectedOrder((prev) =>
+        prev ? (bundle.orders.find((o) => o.id === prev.id) ?? prev) : null,
+      );
+    },
+    [],
+  );
+
+  const reload = useCallback(async () => {
     setLoading(true);
-    setError(null);
     try {
-      if (tab === 'customers') {
-        const res = await apiRequest<Customer[]>(`/api/v1/customers?page=${String(page)}`);
-        setCustomers(res.data);
-        setMeta(res.meta);
-      } else if (tab === 'products') {
-        const res = await apiRequest<Product[]>(`/api/v1/products?page=${String(page)}`);
-        setProducts(res.data);
-        setMeta(res.meta);
-      } else {
-        const statusParam = statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : '';
-        const res = await apiRequest<SalesOrder[]>(
-          `/api/v1/sales-orders?page=${String(page)}${statusParam}`,
-        );
-        setOrders(res.data);
-        setMeta(res.meta);
-      }
+      applyBundle(await fetchAll());
+      setError(null);
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to load orders data.');
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter, tab]);
+  }, [applyBundle, fetchAll]);
 
   useEffect(() => {
     let cancelled = false;
-    async function runLookups(): Promise<void> {
+    async function run(): Promise<void> {
       try {
-        const [custRes, prodRes] = await Promise.all([
-          apiRequest<Customer[]>('/api/v1/customers?page=1&pageSize=100'),
-          apiRequest<Product[]>('/api/v1/products?page=1&pageSize=100'),
-        ]);
-        if (cancelled) return;
-        setCustomers(custRes.data);
-        setProducts(prodRes.data);
-        const firstCust = custRes.data[0];
-        if (firstCust) setOrderCustomerId((prev) => prev || firstCust.id);
-        const firstProd = prodRes.data[0];
-        if (firstProd) {
-          setOrderLines((prev) =>
-            prev.map((line, idx) =>
-              idx === 0 && !line.productId
-                ? { ...line, productId: firstProd.id, unitPrice: firstProd.standardUnitPrice }
-                : line,
-            ),
-          );
+        const bundle = await fetchAll();
+        if (!cancelled) {
+          applyBundle(bundle);
+          setError(null);
         }
-      } catch {
-        // ignore background lookup refresh error
-      }
-    }
-    void runLookups();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function runTab(): Promise<void> {
-      try {
-        if (tab === 'customers') {
-          const res = await apiRequest<Customer[]>(`/api/v1/customers?page=${String(page)}`);
-          if (!cancelled) {
-            setCustomers(res.data);
-            setMeta(res.meta);
-          }
-        } else if (tab === 'products') {
-          const res = await apiRequest<Product[]>(`/api/v1/products?page=${String(page)}`);
-          if (!cancelled) {
-            setProducts(res.data);
-            setMeta(res.meta);
-          }
-        } else {
-          const statusParam = statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : '';
-          const res = await apiRequest<SalesOrder[]>(
-            `/api/v1/sales-orders?page=${String(page)}${statusParam}`,
-          );
-          if (!cancelled) {
-            setOrders(res.data);
-            setMeta(res.meta);
-          }
-        }
-        if (!cancelled) setError(null);
       } catch (err: unknown) {
         if (!cancelled) {
           setError(err instanceof ApiClientError ? err.message : 'Failed to load orders data.');
@@ -237,874 +181,1093 @@ export function OrdersPage({ onAskAi }: { onAskAi?: (prompt: string) => void } =
         if (!cancelled) setLoading(false);
       }
     }
-    void runTab();
+    void run();
     return () => {
       cancelled = true;
     };
-  }, [page, statusFilter, tab]);
-
-  function handleOrderLineProductChange(index: number, productId: string): void {
-    const prod = products.find((p) => p.id === productId);
-    setOrderLines((prev) =>
-      prev.map((line, i) =>
-        i === index
-          ? { ...line, productId, unitPrice: prod?.standardUnitPrice ?? line.unitPrice }
-          : line,
-      ),
-    );
-  }
-
-  function handleAddOrderLine(): void {
-    const firstProd = products[0];
-    setOrderLines((prev) => [
-      ...prev,
-      {
-        productId: firstProd?.id ?? '',
-        quantity: '1',
-        unitPrice: firstProd?.standardUnitPrice ?? '',
-      },
-    ]);
-  }
-
-  function handleRemoveOrderLine(index: number): void {
-    setOrderLines((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
-  }
-
-  const estimatedOrderTotal = orderLines.reduce((sum, line) => {
-    const qty = Number(line.quantity || 0);
-    const price = Number(line.unitPrice || 0);
-    return sum + (Number.isFinite(qty) && Number.isFinite(price) ? qty * price : 0);
-  }, 0);
-
-  async function handleCreateCustomer(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest('/api/v1/customers', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: custCode.trim(),
-          name: custName.trim(),
-          ...(custContact.trim() ? { contactName: custContact.trim() } : {}),
-          ...(custPhone.trim() ? { phone: custPhone.trim() } : {}),
-          ...(custEmail.trim() ? { email: custEmail.trim() } : {}),
-          ...(custAddress.trim() ? { address: custAddress.trim() } : {}),
-        }),
-      });
-      setCustCode('');
-      setCustName('');
-      setCustContact('');
-      setCustPhone('');
-      setCustEmail('');
-      setCustAddress('');
-      setSuccess('Customer created.');
-      await Promise.all([loadData(), loadReferenceLookups()]);
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create customer.');
-    }
-  }
-
-  async function handleCreateProduct(e: SyntheticEvent): Promise<void> {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    try {
-      await apiRequest('/api/v1/products', {
-        method: 'POST',
-        body: JSON.stringify({
-          sku: prodSku.trim(),
-          name: prodName.trim(),
-          ...(prodCategory.trim() ? { category: prodCategory.trim() } : {}),
-          unitOfMeasure: prodUom.trim(),
-          standardUnitPrice: prodPrice.trim(),
-        }),
-      });
-      setProdSku('');
-      setProdName('');
-      setProdCategory('');
-      setProdPrice('');
-      setSuccess('Product created.');
-      await Promise.all([loadData(), loadReferenceLookups()]);
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create product.');
-    }
-  }
+  }, [applyBundle, fetchAll]);
 
   async function handleCreateOrder(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
+    setFeedback(null);
     try {
       await apiRequest('/api/v1/sales-orders', {
         method: 'POST',
         body: JSON.stringify({
-          orderNumber: orderNumber.trim(),
-          customerId: orderCustomerId,
-          ...(orderDueDate ? { dueDate: orderDueDate } : {}),
-          ...(orderNotes.trim() ? { notes: orderNotes.trim() } : {}),
-          items: orderLines.map((line) => ({
-            productId: line.productId,
-            quantity: line.quantity,
-            ...(line.unitPrice.trim() ? { unitPrice: line.unitPrice.trim() } : {}),
-          })),
+          orderNumber,
+          customerId,
+          dueDate: dueDate || undefined,
+          notes: notes || undefined,
+          items: [{ productId: lineProductId, quantity: lineQty }],
         }),
       });
       setOrderNumber(suggestDocCode('SO'));
-      setOrderDueDate('');
-      setOrderNotes('');
-      setOrderLines([
-        {
-          productId: products[0]?.id ?? '',
-          quantity: '1',
-          unitPrice: products[0]?.standardUnitPrice ?? '',
-        },
-      ]);
-      setSuccess('Sales order created.');
-      await loadData();
+      setNotes('');
+      setDrawer(null);
+      setFeedback('Sales order created cleanly.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to create sales order.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create order.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  async function handleOrderStatus(id: string, status: string): Promise<void> {
+  async function handleTransitionStatus(id: string, status: string): Promise<void> {
     setError(null);
-    setSuccess(null);
+    setFeedback(null);
     try {
       await apiRequest(`/api/v1/sales-orders/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      setSuccess(`Order status updated to ${status}.`);
-      await loadData();
-      if (selectedOrder?.id === id) {
-        await loadOrderDetail(id);
-      }
+      setFeedback(`Order status updated to ${status.replaceAll('_', ' ')}.`);
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to update order status.');
-    }
-  }
-
-  async function loadOrderDetail(id: string): Promise<void> {
-    setError(null);
-    try {
-      const res = await apiRequest<SalesOrder>(`/api/v1/sales-orders/${id}`);
-      setSelectedOrder(res.data);
-      setDispatchNumber(suggestDocCode('DSP'));
-    } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to load order detail.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to transition order.');
     }
   }
 
   async function handleCreateDispatch(e: SyntheticEvent): Promise<void> {
     e.preventDefault();
     if (!selectedOrder) return;
+    setSubmitting(true);
     setError(null);
-    setSuccess(null);
+    setFeedback(null);
     try {
       await apiRequest(`/api/v1/sales-orders/${selectedOrder.id}/dispatches`, {
         method: 'POST',
         body: JSON.stringify({
-          dispatchNumber: dispatchNumber.trim(),
-          quantityDispatched: dispatchQty,
-          ...(dispatchCarrier.trim() ? { carrier: dispatchCarrier.trim() } : {}),
-          ...(dispatchTracking.trim() ? { trackingNumber: dispatchTracking.trim() } : {}),
+          dispatchNumber,
+          quantityDispatched: dispatchQty || '1',
+          carrier: dispatchCarrier || undefined,
+          trackingNumber: dispatchTracking || undefined,
         }),
       });
       setDispatchNumber(suggestDocCode('DSP'));
       setDispatchQty('');
-      setDispatchCarrier('');
       setDispatchTracking('');
-      setSuccess('Dispatch recorded.');
-      await loadOrderDetail(selectedOrder.id);
-      await loadData();
+      setFeedback(`Dispatch recorded for ${selectedOrder.orderNumber}.`);
+      await reload();
     } catch (err: unknown) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to record dispatch.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleMarkDelivered(orderId: string, dispatchId: string): Promise<void> {
     setError(null);
-    setSuccess(null);
+    setFeedback(null);
     try {
       await apiRequest(`/api/v1/sales-orders/${orderId}/dispatches/${dispatchId}/deliver`, {
         method: 'PATCH',
       });
-      setSuccess('Dispatch marked delivered and order closed.');
-      await loadOrderDetail(orderId);
-      await loadData();
+      setFeedback('Shipment marked as delivered to buyer.');
+      await reload();
     } catch (err: unknown) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to mark delivered.');
+      setError(err instanceof ApiClientError ? err.message : 'Failed to mark delivery.');
     }
   }
 
-  function handleExportOrders(): void {
-    downloadCsv(
-      'kottravai-sales-orders.csv',
-      ['Order #', 'Customer', 'Status', 'Order Date', 'Due Date', 'Total (INR)', 'Dispatches'],
-      orders.map((o) => [
-        o.orderNumber,
-        o.customer.name,
-        o.status,
-        o.orderDate.slice(0, 10),
-        o.dueDate ? o.dueDate.slice(0, 10) : '',
-        o.totalAmount,
-        o.dispatches?.length ?? 0,
-      ]),
-    );
+  async function handleCreateCustomer(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: custCode,
+          name: custName,
+          contactName: custContact || undefined,
+          phone: custPhone || undefined,
+          email: custEmail || undefined,
+          address: custAddress || undefined,
+        }),
+      });
+      setCustCode(suggestDocCode('CUST'));
+      setCustName('');
+      setCustContact('');
+      setCustPhone('');
+      setCustEmail('');
+      setCustAddress('');
+      setDrawer(null);
+      setFeedback('Customer account added cleanly.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create customer.');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  return (
-    <div>
-      <div className="page-header">
+  async function handleCreateProduct(e: SyntheticEvent): Promise<void> {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiRequest('/api/v1/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          sku: prodSku,
+          name: prodName,
+          category: prodCategory || undefined,
+          unitOfMeasure: prodUom,
+          standardUnitPrice: prodPrice,
+        }),
+      });
+      setProdSku(suggestDocCode('SKU'));
+      setProdName('');
+      setDrawer(null);
+      setFeedback('Craft product SKU added cleanly.');
+      await reload();
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to create product.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+
+  const filteredOrders = orders.filter((o) => {
+    const matchesStatus = statusFilter === 'ALL' || o.status === statusFilter;
+    const matchesQuery =
+      !normalizedSearch ||
+      o.orderNumber.toLowerCase().includes(normalizedSearch) ||
+      o.customer.name.toLowerCase().includes(normalizedSearch);
+    return matchesStatus && matchesQuery;
+  });
+
+  const filteredCustomers = customers.filter(
+    (c) =>
+      !normalizedSearch ||
+      c.name.toLowerCase().includes(normalizedSearch) ||
+      c.code.toLowerCase().includes(normalizedSearch),
+  );
+
+  const filteredProducts = products.filter(
+    (p) =>
+      !normalizedSearch ||
+      p.name.toLowerCase().includes(normalizedSearch) ||
+      p.sku.toLowerCase().includes(normalizedSearch) ||
+      (p.category ?? '').toLowerCase().includes(normalizedSearch),
+  );
+
+  const activeOrders = orders.filter((o) => o.status !== 'CANCELLED');
+  const orderBookTotal = activeOrders.reduce((sum, o) => sum + Number(o.totalAmount), 0);
+  const openOrdersCount = orders.filter(
+    (o) => o.status !== 'FULFILLED' && o.status !== 'CANCELLED',
+  ).length;
+  const dispatchCount = orders.reduce((sum, o) => sum + o.dispatches.length, 0);
+
+  const orderColumns: Column<SalesOrder>[] = [
+    {
+      key: 'orderNumber',
+      header: 'Order & Date',
+      render: (r) => (
         <div>
-          <h1>Orders, Customers & Product Catalog</h1>
-          <p>
-            Create multi-line B2B sales orders, monitor due dates, and fulfill shipments with
-            carrier tracking.
-          </p>
+          <span className="cell-title mono">{r.orderNumber}</span>
+          <span className="cell-sub">{new Date(r.orderDate).toLocaleDateString()}</span>
         </div>
-        <div className="page-actions">
-          {tab === 'orders' && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleExportOrders}
-              disabled={orders.length === 0}
-            >
-              Export Orders CSV
-            </button>
-          )}
-          {onAskAi && (
+      ),
+    },
+    {
+      key: 'customer',
+      header: 'Buyer',
+      render: (r) => (
+        <div>
+          <span className="cell-title">{r.customer.name}</span>
+          <span className="cell-sub mono">{r.customer.code}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'items',
+      header: 'Items',
+      render: (r) => (
+        <div>
+          <span className="cell-title">{r.items[0]?.product.name ?? 'Custom line'}</span>
+          <span className="cell-sub">
+            {r.items.length} line(s) · {r.items.reduce((s, item) => s + Number(item.quantity), 0)}{' '}
+            units
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'total',
+      header: 'Order Value',
+      render: (r) => <strong className="mono">{formatInr(r.totalAmount)}</strong>,
+    },
+    {
+      key: 'due',
+      header: 'Due Date',
+      render: (r) => (r.dueDate ? new Date(r.dueDate).toLocaleDateString() : 'Open'),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => <StatusBadge status={r.status} />,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (r) => {
+        const next = NEXT_ORDER_STATUS[r.status];
+        return (
+          <div className="row-actions">
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                onAskAi('Show pending sales orders and highlight any overdue deliveries.');
+                setSelectedOrder(r);
+                const firstQty = r.items[0]?.quantity ?? '1';
+                setDispatchQty(firstQty);
+                setDrawer('inspect-order');
               }}
             >
-              Ask AI: Order Risks
+              <IconEye size={13} /> Inspect
             </button>
+            {canWrite && next && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  void handleTransitionStatus(r.id, next);
+                }}
+              >
+                Mark {next.replaceAll('_', ' ')}
+              </button>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
+
+  const customerColumns: Column<Customer>[] = [
+    {
+      key: 'code',
+      header: 'Code',
+      render: (c) => <strong className="mono">{c.code}</strong>,
+    },
+    {
+      key: 'name',
+      header: 'Customer / B2B Partner',
+      render: (c) => (
+        <div>
+          <span className="cell-title">{c.name}</span>
+          <span className="cell-sub">{c.address ?? 'Location not recorded'}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'contact',
+      header: 'Primary Contact',
+      render: (c) => (
+        <div>
+          <span>{c.contactName ?? '—'}</span>
+          <span className="cell-sub">{c.email ?? c.phone ?? ''}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (c) => <StatusBadge status={c.isActive ? 'ACTIVE' : 'INACTIVE'} />,
+    },
+  ];
+
+  const productColumns: Column<Product>[] = [
+    {
+      key: 'sku',
+      header: 'SKU',
+      render: (p) => <strong className="mono">{p.sku}</strong>,
+    },
+    {
+      key: 'name',
+      header: 'Finished Craft Product',
+      render: (p) => (
+        <div>
+          <span className="cell-title">{p.name}</span>
+          <span className="cell-sub">{p.category ?? 'General Craft'}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'uom',
+      header: 'Unit',
+      render: (p) => <span className="mono">{p.unitOfMeasure}</span>,
+    },
+    {
+      key: 'price',
+      header: 'Standard Rate',
+      render: (p) => <strong className="mono">{formatInr(p.standardUnitPrice)}</strong>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (p) => <StatusBadge status={p.isActive ? 'ACTIVE' : 'INACTIVE'} />,
+    },
+  ];
+
+  return (
+    <div>
+      <div className="page-head">
+        <div>
+          <span className="page-eyebrow">
+            <IconOrders size={12} /> Commercial &amp; Order-to-Cash
+          </span>
+          <h1>Orders, Buyers &amp; Dispatch</h1>
+          <p className="page-subtitle">
+            Track B2B craft orders, dispatch shipments, institutional buyers, and finished product
+            pricing.
+          </p>
+        </div>
+
+        <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              downloadCsv(
+                'kottravai-sales-orders.csv',
+                ['Order Number', 'Customer', 'Order Date', 'Due Date', 'Status', 'Total (INR)'],
+                filteredOrders.map((o) => [
+                  o.orderNumber,
+                  o.customer.name,
+                  o.orderDate.slice(0, 10),
+                  o.dueDate?.slice(0, 10) ?? '',
+                  o.status,
+                  o.totalAmount,
+                ]),
+              );
+            }}
+          >
+            <IconDownload size={15} /> Export CSV
+          </button>
+          {canWrite && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-customer');
+                }}
+              >
+                <IconPlus size={15} /> New Buyer
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDrawer('new-product');
+                }}
+              >
+                <IconPlus size={15} /> New SKU
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDrawer('new-order');
+                }}
+              >
+                <IconPlus size={15} /> New Sales Order
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      <div className="tabs">
+      <AlertBanner kind="error" message={error} />
+      <AlertBanner kind="success" message={feedback} />
+
+      <div className="kpi-grid">
+        <KpiCard
+          label="Active Order Book"
+          tone="brand"
+          icon={<IconOrders size={16} />}
+          value={formatInr(orderBookTotal)}
+          sub={`${String(activeOrders.length)} non-cancelled orders`}
+        />
+        <KpiCard
+          label="Open Pipeline Orders"
+          value={openOrdersCount}
+          sub="Confirmed, drafting & in production"
+        />
+        <KpiCard label="Recorded Dispatches" value={dispatchCount} sub="Across active orders" />
+        <KpiCard
+          label="Active Buyers &amp; SKUs"
+          value={`${String(customers.length)} · ${String(products.length)}`}
+          sub="B2B buyers · Finished craft catalog"
+        />
+      </div>
+
+      <div className="pill-tabs" role="tablist" aria-label="Orders workspace views">
         <button
           type="button"
-          className={tab === 'orders' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'orders'}
+          className={`pill-tab ${tab === 'orders' ? 'active' : ''}`}
           onClick={() => {
             setTab('orders');
-            setPage(1);
           }}
         >
-          Sales Orders ({orders.length})
+          Sales Orders <span className="pill-count">{orders.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'customers' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'customers'}
+          className={`pill-tab ${tab === 'customers' ? 'active' : ''}`}
           onClick={() => {
             setTab('customers');
-            setPage(1);
           }}
         >
-          Customers ({customers.length})
+          Buyers Directory <span className="pill-count">{customers.length}</span>
         </button>
         <button
           type="button"
-          className={tab === 'products' ? 'active' : ''}
+          role="tab"
+          aria-selected={tab === 'products'}
+          className={`pill-tab ${tab === 'products' ? 'active' : ''}`}
           onClick={() => {
             setTab('products');
-            setPage(1);
           }}
         >
-          Products ({products.length})
+          Craft Catalog (SKUs) <span className="pill-count">{products.length}</span>
         </button>
       </div>
 
-      <AlertBanner kind="error" message={error} />
-      <AlertBanner kind="success" message={success} />
+      <section className="panel">
+        <div className="filter-toolbar">
+          <div className="filter-toolbar-left">
+            <div className="input-icon-wrap">
+              <IconSearch size={15} />
+              <input
+                type="search"
+                aria-label="Filter table records"
+                placeholder="Search by order number, buyer name, or SKU..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                }}
+              />
+            </div>
+            {tab === 'orders' && (
+              <select
+                className="filter-select"
+                aria-label="Filter order status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                }}
+              >
+                <option value="ALL">All Order Statuses</option>
+                <option value="DRAFT">Draft</option>
+                <option value="CONFIRMED">Confirmed</option>
+                <option value="IN_PRODUCTION">In Production</option>
+                <option value="FULFILLED">Fulfilled</option>
+                <option value="CANCELLED">Cancelled</option>
+              </select>
+            )}
+          </div>
+          <span className="muted" style={{ fontSize: '0.82rem' }}>
+            {tab === 'orders'
+              ? `${String(filteredOrders.length)} orders shown`
+              : tab === 'customers'
+                ? `${String(filteredCustomers.length)} buyers shown`
+                : `${String(filteredProducts.length)} SKUs shown`}
+          </span>
+        </div>
 
-      {tab === 'orders' && canWrite && (
+        {tab === 'orders' && (
+          <DataTable
+            columns={orderColumns}
+            rows={filteredOrders}
+            rowKey={(r) => r.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No sales orders match your current filters."
+          />
+        )}
+        {tab === 'customers' && (
+          <DataTable
+            columns={customerColumns}
+            rows={filteredCustomers}
+            rowKey={(c) => c.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No customer records found."
+          />
+        )}
+        {tab === 'products' && (
+          <DataTable
+            columns={productColumns}
+            rows={filteredProducts}
+            rowKey={(p) => p.id}
+            loading={loading}
+            error={null}
+            emptyMessage="No craft SKUs found."
+          />
+        )}
+      </section>
+
+      {/* Slide-over Drawer: New Sales Order */}
+      <Drawer
+        open={drawer === 'new-order'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Create Sales Order"
+        subtitle="Select buyer, craft SKU, quantity, and promised delivery window."
+        icon={<IconOrders size={18} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="new-order-form"
+              className="btn"
+              disabled={submitting || !customerId || !lineProductId}
+            >
+              {submitting ? 'Creating...' : 'Create Sales Order'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="new-order-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateOrder(e);
           }}
         >
-          <div className="card-header-row">
-            <h3>New Multi-Line Sales Order</h3>
-            <strong>Estimated Total: {formatInr(estimatedOrderTotal)}</strong>
-          </div>
           <div className="form-grid">
-            <label className="field">
-              Order Number *
+            <div>
+              <label htmlFor="so-num">Order Reference</label>
               <input
+                id="so-num"
+                className="mono"
                 required
                 value={orderNumber}
                 onChange={(e) => {
                   setOrderNumber(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Customer *
-              <select
-                required
-                value={orderCustomerId}
+            </div>
+            <div>
+              <label htmlFor="so-due">Due Date</label>
+              <input
+                id="so-due"
+                type="date"
+                value={dueDate}
                 onChange={(e) => {
-                  setOrderCustomerId(e.target.value);
+                  setDueDate(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="so-cust">Buyer / Customer</label>
+            <select
+              id="so-cust"
+              required
+              value={customerId}
+              onChange={(e) => {
+                setCustomerId(e.target.value);
+              }}
+            >
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <p className="form-section-title">Primary Line Item</p>
+
+          <div className="form-grid">
+            <div>
+              <label htmlFor="so-prod">Craft Product SKU</label>
+              <select
+                id="so-prod"
+                required
+                value={lineProductId}
+                onChange={(e) => {
+                  setLineProductId(e.target.value);
                 }}
               >
-                <option value="">Select customer...</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.sku}) — {formatInr(p.standardUnitPrice)}
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="field">
-              Due Date
-              <input
-                type="date"
-                value={orderDueDate}
-                onChange={(e) => {
-                  setOrderDueDate(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Notes
-              <input
-                placeholder="Packaging or buyer instructions"
-                value={orderNotes}
-                onChange={(e) => {
-                  setOrderNotes(e.target.value);
-                }}
-              />
-            </label>
-          </div>
-
-          <div className="line-items-box">
-            <div className="card-header-row" style={{ marginBottom: '0.5rem' }}>
-              <strong style={{ fontSize: '0.86rem' }}>Order Line Items</strong>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleAddOrderLine}
-              >
-                + Add Line Item
-              </button>
             </div>
-            {orderLines.map((line, idx) => (
-              <div key={idx} className="line-item-row">
-                <label className="field">
-                  Product *
-                  <select
-                    required
-                    value={line.productId}
-                    onChange={(e) => {
-                      handleOrderLineProductChange(idx, e.target.value);
-                    }}
-                  >
-                    <option value="">Select product...</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.sku} — {p.name} ({formatInr(p.standardUnitPrice)}/{p.unitOfMeasure})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  Quantity *
-                  <input
-                    type="number"
-                    min="0.001"
-                    step="0.001"
-                    required
-                    value={line.quantity}
-                    onChange={(e) => {
-                      setOrderLines((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, quantity: e.target.value } : item,
-                        ),
-                      );
-                    }}
-                  />
-                </label>
-                <label className="field">
-                  Unit Price (INR)
-                  <input
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={line.unitPrice}
-                    onChange={(e) => {
-                      setOrderLines((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, unitPrice: e.target.value } : item,
-                        ),
-                      );
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    handleRemoveOrderLine(idx);
-                  }}
-                  disabled={orderLines.length === 1}
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
+            <div>
+              <label htmlFor="so-qty">Quantity</label>
+              <input
+                id="so-qty"
+                type="number"
+                step="1"
+                min="1"
+                required
+                value={lineQty}
+                onChange={(e) => {
+                  setLineQty(e.target.value);
+                }}
+              />
+            </div>
           </div>
 
-          <button type="submit" className="btn" disabled={!orderCustomerId}>
-            Create Sales Order
-          </button>
+          <div>
+            <label htmlFor="so-notes">Special Packaging / Export Notes</label>
+            <textarea
+              id="so-notes"
+              rows={2}
+              value={notes}
+              onChange={(e) => {
+                setNotes(e.target.value);
+              }}
+              placeholder="Optional buyer instructions or cluster routing preference..."
+            />
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'customers' && canWrite && (
+      {/* Slide-over Drawer: New Buyer */}
+      <Drawer
+        open={drawer === 'new-customer'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Register Institutional Buyer"
+        subtitle="Add a retail partner, corporate gifting buyer, or export account."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="new-cust-form" className="btn" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Buyer'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="new-cust-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateCustomer(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>New Customer</h3>
           <div className="form-grid">
-            <label className="field">
-              Code *
+            <div>
+              <label htmlFor="c-code">Buyer Code</label>
               <input
+                id="c-code"
+                className="mono"
                 required
-                placeholder="CUST-001"
                 value={custCode}
                 onChange={(e) => {
                   setCustCode(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Company Name *
+            </div>
+            <div>
+              <label htmlFor="c-name">Organization Name</label>
               <input
+                id="c-name"
                 required
                 value={custName}
                 onChange={(e) => {
                   setCustName(e.target.value);
                 }}
+                placeholder="e.g., EarthWeave Retail Collective"
               />
-            </label>
-            <label className="field">
-              Contact Person
+            </div>
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="c-contact">Contact Person</label>
               <input
+                id="c-contact"
                 value={custContact}
                 onChange={(e) => {
                   setCustContact(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Phone
+            </div>
+            <div>
+              <label htmlFor="c-phone">Phone</label>
               <input
+                id="c-phone"
                 value={custPhone}
                 onChange={(e) => {
                   setCustPhone(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Email
-              <input
-                type="email"
-                value={custEmail}
-                onChange={(e) => {
-                  setCustEmail(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Address
-              <input
-                value={custAddress}
-                onChange={(e) => {
-                  setCustAddress(e.target.value);
-                }}
-              />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn">
-            Create Customer
-          </button>
+          <div>
+            <label htmlFor="c-email">Email Address</label>
+            <input
+              id="c-email"
+              type="email"
+              value={custEmail}
+              onChange={(e) => {
+                setCustEmail(e.target.value);
+              }}
+            />
+          </div>
+          <div>
+            <label htmlFor="c-addr">Shipping Address</label>
+            <textarea
+              id="c-addr"
+              rows={2}
+              value={custAddress}
+              onChange={(e) => {
+                setCustAddress(e.target.value);
+              }}
+            />
+          </div>
         </form>
-      )}
+      </Drawer>
 
-      {tab === 'products' && canWrite && (
+      {/* Slide-over Drawer: New SKU */}
+      <Drawer
+        open={drawer === 'new-product'}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        title="Add Finished Craft SKU"
+        subtitle="Define catalog pricing and unit of measure."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setDrawer(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="new-prod-form" className="btn" disabled={submitting}>
+              {submitting ? 'Adding...' : 'Add Product'}
+            </button>
+          </>
+        }
+      >
         <form
-          className="card"
+          id="new-prod-form"
+          className="form-stack"
           onSubmit={(e) => {
             void handleCreateProduct(e);
           }}
         >
-          <h3 style={{ marginTop: 0 }}>New Product SKU</h3>
           <div className="form-grid">
-            <label className="field">
-              SKU *
+            <div>
+              <label htmlFor="p-sku">SKU Code</label>
               <input
+                id="p-sku"
+                className="mono"
                 required
-                placeholder="PRD-ITEM-01"
                 value={prodSku}
                 onChange={(e) => {
                   setProdSku(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Product Name *
+            </div>
+            <div>
+              <label htmlFor="p-uom">Unit of Measure</label>
               <input
-                required
-                value={prodName}
-                onChange={(e) => {
-                  setProdName(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Category
-              <input
-                placeholder="Apparel / Home Decor"
-                value={prodCategory}
-                onChange={(e) => {
-                  setProdCategory(e.target.value);
-                }}
-              />
-            </label>
-            <label className="field">
-              Unit *
-              <input
+                id="p-uom"
                 required
                 value={prodUom}
                 onChange={(e) => {
                   setProdUom(e.target.value);
                 }}
               />
-            </label>
-            <label className="field">
-              Standard Price (INR) *
+            </div>
+          </div>
+          <div>
+            <label htmlFor="p-name">Product Title</label>
+            <input
+              id="p-name"
+              required
+              value={prodName}
+              onChange={(e) => {
+                setProdName(e.target.value);
+              }}
+              placeholder="e.g., Carved Coconut Shell Serving Bowl Set"
+            />
+          </div>
+          <div className="form-grid">
+            <div>
+              <label htmlFor="p-cat">Craft Category</label>
               <input
+                id="p-cat"
+                value={prodCategory}
+                onChange={(e) => {
+                  setProdCategory(e.target.value);
+                }}
+              />
+            </div>
+            <div>
+              <label htmlFor="p-price">Standard Unit Price (INR)</label>
+              <input
+                id="p-price"
                 type="number"
-                min="0.01"
                 step="0.01"
+                min="1"
                 required
                 value={prodPrice}
                 onChange={(e) => {
                   setProdPrice(e.target.value);
                 }}
               />
-            </label>
+            </div>
           </div>
-          <button type="submit" className="btn">
-            Create Product
-          </button>
         </form>
-      )}
+      </Drawer>
 
-      <div className="card">
-        {tab === 'orders' && (
-          <>
-            <div className="card-header-row">
-              <h2>Sales Orders</h2>
-              <label className="field" style={{ minWidth: '180px' }}>
-                Filter Status
-                <select
-                  value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All Statuses</option>
-                  <option value="DRAFT">DRAFT</option>
-                  <option value="CONFIRMED">CONFIRMED</option>
-                  <option value="IN_PRODUCTION">IN_PRODUCTION</option>
-                  <option value="FULFILLED">FULFILLED</option>
-                  <option value="CANCELLED">CANCELLED</option>
-                </select>
-              </label>
-            </div>
-
-            <DataTable
-              columns={[
-                { key: 'num', header: 'Order #', render: (r) => <strong>{r.orderNumber}</strong> },
-                { key: 'cust', header: 'Customer', render: (r) => r.customer.name },
-                {
-                  key: 'due',
-                  header: 'Due Date',
-                  render: (r) => (
-                    <span style={{ display: 'inline-flex', gap: '0.4rem', alignItems: 'center' }}>
-                      {r.dueDate ? r.dueDate.slice(0, 10) : '-'}
-                      {isOrderOverdue(r) && <StatusBadge status="OVERDUE" />}
-                    </span>
-                  ),
-                },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  render: (r) => <StatusBadge status={r.status} />,
-                },
-                { key: 'total', header: 'Total', render: (r) => formatInr(r.totalAmount) },
-                {
-                  key: 'actions',
-                  header: 'Actions',
-                  render: (r: SalesOrder) => (
-                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          void loadOrderDetail(r.id);
-                        }}
-                      >
-                        Manage
-                      </button>
-                      {canWrite && r.status === 'DRAFT' && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            void handleOrderStatus(r.id, 'CONFIRMED');
-                          }}
-                        >
-                          Confirm
-                        </button>
-                      )}
-                      {canWrite && r.status === 'CONFIRMED' && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            void handleOrderStatus(r.id, 'IN_PRODUCTION');
-                          }}
-                        >
-                          Start Prod
-                        </button>
-                      )}
-                    </div>
-                  ),
-                },
-              ]}
-              rows={orders}
-              rowKey={(r) => r.id}
-              loading={loading}
-              error={null}
-              {...(meta ? { meta } : {})}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-
-        {tab === 'orders' && selectedOrder && (
-          <div className="card" style={{ marginTop: '1.25rem', background: 'var(--bg)' }}>
-            <div className="card-header-row">
-              <div>
-                <h3>
-                  Order {selectedOrder.orderNumber} — {selectedOrder.customer.name}
-                </h3>
-                <p
-                  style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}
-                >
-                  Ordered: {selectedOrder.orderDate.slice(0, 10)} • Due:{' '}
-                  {selectedOrder.dueDate ? selectedOrder.dueDate.slice(0, 10) : 'Not set'}{' '}
-                  {selectedOrder.notes ? `• ${selectedOrder.notes}` : ''}
-                </p>
+      {/* Slide-over Drawer: Order Invoice, Dispatch & Documents */}
+      <Drawer
+        open={drawer === 'inspect-order' && selectedOrder !== null}
+        onClose={() => {
+          setDrawer(null);
+        }}
+        size="xl"
+        title={selectedOrder ? `Order ${selectedOrder.orderNumber}` : 'Order Details'}
+        subtitle={
+          selectedOrder ? `${selectedOrder.customer.name} · Printable Order & Dispatch` : ''
+        }
+        footer={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              window.print();
+            }}
+          >
+            <IconPrinter size={15} /> Print Order Invoice Slip
+          </button>
+        }
+      >
+        {selectedOrder && (
+          <div className="form-stack">
+            <div className="slip-sheet">
+              <div className="slip-header">
+                <div>
+                  <strong style={{ fontSize: '1.1rem' }}>KOTTRAVAI RURAL ENTERPRISE ERP</strong>
+                  <div className="cell-sub">Order &amp; Fulfillment Advice Slip</div>
+                </div>
+                <StatusBadge status={selectedOrder.status} />
               </div>
-              <div className="page-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    window.print();
-                  }}
-                >
-                  Print Order Slip
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setSelectedOrder(null);
-                  }}
-                >
-                  Close
-                </button>
-              </div>
-            </div>
 
-            <div
-              style={{
-                display: 'flex',
-                gap: '0.75rem',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                marginBottom: '1rem',
-              }}
-            >
-              <StatusBadge status={selectedOrder.status} />
-              {isOrderOverdue(selectedOrder) && <StatusBadge status="OVERDUE" />}
-              <strong>Total: {formatInr(selectedOrder.totalAmount)}</strong>
-              {canWrite && selectedOrder.status === 'CONFIRMED' && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    void handleOrderStatus(selectedOrder.id, 'IN_PRODUCTION');
-                  }}
-                >
-                  Move to Production
-                </button>
-              )}
-              {canWrite &&
-                selectedOrder.status !== 'FULFILLED' &&
-                selectedOrder.status !== 'CANCELLED' && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      void handleOrderStatus(selectedOrder.id, 'CANCELLED');
-                    }}
-                  >
-                    Cancel Order
-                  </button>
-                )}
-            </div>
-
-            {selectedOrder.items && selectedOrder.items.length > 0 && (
-              <div style={{ marginBottom: '1rem' }}>
-                <DataTable
-                  columns={[
-                    { key: 'sku', header: 'SKU', render: (i) => i.product.sku },
-                    { key: 'prod', header: 'Product', render: (i) => i.product.name },
-                    {
-                      key: 'qty',
-                      header: 'Qty',
-                      render: (i) => `${i.quantity} ${i.product.unitOfMeasure}`,
-                    },
-                    { key: 'price', header: 'Unit Price', render: (i) => formatInr(i.unitPrice) },
-                    { key: 'total', header: 'Line Total', render: (i) => formatInr(i.lineTotal) },
-                  ]}
-                  rows={selectedOrder.items}
-                  rowKey={(i) => i.id}
-                  loading={false}
-                  error={null}
-                />
-              </div>
-            )}
-
-            {canWrite &&
-              (selectedOrder.status === 'CONFIRMED' ||
-                selectedOrder.status === 'IN_PRODUCTION') && (
-                <form
-                  onSubmit={(e) => {
-                    void handleCreateDispatch(e);
-                  }}
-                  style={{ marginBottom: '1rem' }}
-                >
-                  <h4>Record Shipment / Dispatch</h4>
-                  <div className="form-grid">
-                    <label className="field">
-                      Dispatch # *
-                      <input
-                        required
-                        value={dispatchNumber}
-                        onChange={(e) => {
-                          setDispatchNumber(e.target.value);
-                        }}
-                      />
-                    </label>
-                    <label className="field">
-                      Quantity Dispatched *
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0.001"
-                        required
-                        value={dispatchQty}
-                        onChange={(e) => {
-                          setDispatchQty(e.target.value);
-                        }}
-                      />
-                    </label>
-                    <label className="field">
-                      Carrier
-                      <input
-                        placeholder="BlueDart / TCI Express"
-                        value={dispatchCarrier}
-                        onChange={(e) => {
-                          setDispatchCarrier(e.target.value);
-                        }}
-                      />
-                    </label>
-                    <label className="field">
-                      Tracking #
-                      <input
-                        value={dispatchTracking}
-                        onChange={(e) => {
-                          setDispatchTracking(e.target.value);
-                        }}
-                      />
-                    </label>
+              <div className="slip-meta-grid">
+                <div>
+                  <span className="kpi-label">Order Reference</span>
+                  <div className="mono" style={{ fontWeight: 700 }}>
+                    {selectedOrder.orderNumber}
                   </div>
-                  <button type="submit" className="btn btn-sm">
-                    Record Dispatch
-                  </button>
-                </form>
-              )}
+                </div>
+                <div>
+                  <span className="kpi-label">Buyer</span>
+                  <div style={{ fontWeight: 700 }}>{selectedOrder.customer.name}</div>
+                </div>
+                <div>
+                  <span className="kpi-label">Order Date</span>
+                  <div>{new Date(selectedOrder.orderDate).toLocaleDateString()}</div>
+                </div>
+                <div>
+                  <span className="kpi-label">Due Date</span>
+                  <div>
+                    {selectedOrder.dueDate
+                      ? new Date(selectedOrder.dueDate).toLocaleDateString()
+                      : 'Open schedule'}
+                  </div>
+                </div>
+              </div>
 
-            {selectedOrder.dispatches && selectedOrder.dispatches.length > 0 && (
-              <DataTable
-                columns={[
-                  { key: 'num', header: 'Dispatch #', render: (d) => d.dispatchNumber },
-                  { key: 'qty', header: 'Qty', render: (d) => d.quantityDispatched },
-                  { key: 'carrier', header: 'Carrier', render: (d) => d.carrier ?? '-' },
-                  { key: 'track', header: 'Tracking #', render: (d) => d.trackingNumber ?? '-' },
-                  {
-                    key: 'status',
-                    header: 'Status',
-                    render: (d) => <StatusBadge status={d.status} />,
-                  },
-                  ...(canWrite
-                    ? [
-                        {
-                          key: 'deliver',
-                          header: 'Action',
-                          render: (d: OrderDispatchRow) =>
-                            d.status !== 'DELIVERED' ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>SKU</th>
+                      <th>Craft Item</th>
+                      <th>Qty</th>
+                      <th>Unit Rate</th>
+                      <th>Line Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedOrder.items.map((item) => (
+                      <tr key={item.id}>
+                        <td className="mono">{item.product.sku}</td>
+                        <td>{item.product.name}</td>
+                        <td className="mono">{item.quantity}</td>
+                        <td className="mono">{formatInr(item.unitPrice)}</td>
+                        <td className="mono">
+                          <strong>{formatInr(item.lineTotal)}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  marginTop: '0.85rem',
+                  fontSize: '1.05rem',
+                }}
+              >
+                <span>
+                  Grand Total:{' '}
+                  <strong className="mono">{formatInr(selectedOrder.totalAmount)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="panel" style={{ marginBottom: 0 }}>
+              <div className="panel-head">
+                <div>
+                  <h3>Shipments &amp; Dispatches ({selectedOrder.dispatches.length})</h3>
+                  <p>Track outgoing logistics and confirm customer delivery.</p>
+                </div>
+              </div>
+
+              {selectedOrder.dispatches.length > 0 && (
+                <div className="table-wrap" style={{ marginBottom: '0.9rem' }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Dispatch #</th>
+                        <th>Qty</th>
+                        <th>Carrier &amp; Tracking</th>
+                        <th>State</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selectedOrder.dispatches.map((d) => (
+                        <tr key={d.id}>
+                          <td className="mono">{d.dispatchNumber}</td>
+                          <td className="mono">{d.quantityDispatched}</td>
+                          <td>
+                            {d.carrier ?? 'Local Courier'}
+                            {d.trackingNumber ? ` · ${d.trackingNumber}` : ''}
+                          </td>
+                          <td>
+                            {d.deliveredAt ? (
+                              <StatusBadge status="DELIVERED" />
+                            ) : canWrite ? (
                               <button
                                 type="button"
-                                className="btn btn-secondary btn-sm"
+                                className="btn btn-sm"
                                 onClick={() => {
                                   void handleMarkDelivered(selectedOrder.id, d.id);
                                 }}
                               >
-                                Mark Delivered
+                                <IconCheck size={13} /> Confirm Delivered
                               </button>
                             ) : (
-                              (d.deliveredDate?.slice(0, 10) ?? 'Delivered')
-                            ),
-                        },
-                      ]
-                    : []),
-                ]}
-                rows={selectedOrder.dispatches}
-                rowKey={(d) => d.id}
-                loading={false}
-                error={null}
-              />
-            )}
+                              <StatusBadge status="DISPATCHED" />
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {canWrite && selectedOrder.status !== 'CANCELLED' && (
+                <form
+                  className="form-grid"
+                  onSubmit={(e) => {
+                    void handleCreateDispatch(e);
+                  }}
+                >
+                  <div>
+                    <label htmlFor="dsp-num">Dispatch Number</label>
+                    <input
+                      id="dsp-num"
+                      className="mono"
+                      required
+                      value={dispatchNumber}
+                      onChange={(e) => {
+                        setDispatchNumber(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="dsp-qty">Qty Dispatched</label>
+                    <input
+                      id="dsp-qty"
+                      type="number"
+                      step="1"
+                      min="1"
+                      required
+                      value={dispatchQty}
+                      onChange={(e) => {
+                        setDispatchQty(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="dsp-car">Carrier</label>
+                    <input
+                      id="dsp-car"
+                      value={dispatchCarrier}
+                      onChange={(e) => {
+                        setDispatchCarrier(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="dsp-trk">Tracking / LR #</label>
+                    <input
+                      id="dsp-trk"
+                      value={dispatchTracking}
+                      onChange={(e) => {
+                        setDispatchTracking(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                    <button type="submit" className="btn" disabled={submitting}>
+                      Record Dispatch
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
 
             <DocumentAttachmentsPanel
               entityType="SalesOrder"
@@ -1113,53 +1276,7 @@ export function OrdersPage({ onAskAi }: { onAskAi?: (prompt: string) => void } =
             />
           </div>
         )}
-
-        {tab === 'customers' && (
-          <DataTable
-            columns={[
-              { key: 'code', header: 'Code', render: (r) => <strong>{r.code}</strong> },
-              { key: 'name', header: 'Customer', render: (r) => r.name },
-              { key: 'contact', header: 'Contact', render: (r) => r.contactName ?? '-' },
-              { key: 'phone', header: 'Phone', render: (r) => r.phone ?? '-' },
-              { key: 'addr', header: 'Location', render: (r) => r.address ?? '-' },
-              {
-                key: 'active',
-                header: 'Status',
-                render: (r) => <StatusBadge status={r.isActive ? 'ACTIVE' : 'INACTIVE'} />,
-              },
-            ]}
-            rows={customers}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-            {...(meta ? { meta } : {})}
-            onPageChange={setPage}
-          />
-        )}
-
-        {tab === 'products' && (
-          <DataTable
-            columns={[
-              { key: 'sku', header: 'SKU', render: (r) => <strong>{r.sku}</strong> },
-              { key: 'name', header: 'Product Name', render: (r) => r.name },
-              { key: 'cat', header: 'Category', render: (r) => r.category ?? '-' },
-              { key: 'uom', header: 'Unit', render: (r) => r.unitOfMeasure },
-              { key: 'price', header: 'Price', render: (r) => formatInr(r.standardUnitPrice) },
-              {
-                key: 'active',
-                header: 'Status',
-                render: (r) => <StatusBadge status={r.isActive ? 'ACTIVE' : 'INACTIVE'} />,
-              },
-            ]}
-            rows={products}
-            rowKey={(r) => r.id}
-            loading={loading}
-            error={null}
-            {...(meta ? { meta } : {})}
-            onPageChange={setPage}
-          />
-        )}
-      </div>
+      </Drawer>
     </div>
   );
 }

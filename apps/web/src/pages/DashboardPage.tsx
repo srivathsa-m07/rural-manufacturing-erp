@@ -1,23 +1,38 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
+import type { NavSection } from '../components/layout/navConfig.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
-import { KpiCard, ProgressBarRow } from '../components/ui/KpiCard.tsx';
-import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 import { formatInr } from '../components/ui/csvExport.ts';
-import type { NavSection } from '../layout/AppShell.tsx';
+import {
+  IconAlertTriangle,
+  IconArrowRight,
+  IconArtisans,
+  IconOrders,
+  IconPrinter,
+  IconProcurement,
+  IconProduction,
+  IconQuality,
+  IconRefresh,
+  IconSparkles,
+} from '../components/ui/Icons.tsx';
+import { KpiCard } from '../components/ui/KpiCard.tsx';
+import { DonutChart, HorizontalBarList, YieldGauge } from '../components/ui/StatCharts.tsx';
+import { StatusBadge } from '../components/ui/StatusBadge.tsx';
 
-interface StatusGroup {
+interface SummaryBucket {
   status?: string;
   outcome?: string;
   _count: { _all: number };
+  _sum?: { totalAmount?: string };
 }
 
-interface DashboardSummary {
-  salesOrders?: StatusGroup[];
-  purchaseOrders?: StatusGroup[];
-  productionBatches?: StatusGroup[];
-  qualityInspections?: StatusGroup[];
+interface OperationalSummary {
+  salesOrders?: SummaryBucket[];
+  purchaseOrders?: SummaryBucket[];
+  productionBatches?: SummaryBucket[];
+  qualityInspections?: SummaryBucket[];
+  payments?: SummaryBucket[];
 }
 
 interface FinanceSummary {
@@ -30,7 +45,7 @@ interface FinanceSummary {
   paidArtisanTotal?: string;
 }
 
-interface ExecutiveAnalytics {
+interface AnalyticsData {
   generatedAt: string;
   orders?: {
     totalCount: number;
@@ -108,458 +123,523 @@ interface ExecutiveAnalytics {
   };
 }
 
+const ORDER_STATUS_COLORS: Record<string, string> = {
+  DRAFT: '#9b8f85',
+  CONFIRMED: '#185a66',
+  IN_PRODUCTION: '#b67213',
+  DISPATCHED: '#9e3e20',
+  FULFILLED: '#1d6b4a',
+  CANCELLED: '#b4232a',
+};
+
 export function DashboardPage({
   onNavigate,
   onAskAi,
 }: {
-  onNavigate?: (section: NavSection) => void;
+  onNavigate?: (next: NavSection) => void;
   onAskAi?: (prompt: string) => void;
-} = {}) {
-  const { user, hasPermission } = useAuth();
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+}) {
+  const { user } = useAuth();
+  const [summary, setSummary] = useState<OperationalSummary | null>(null);
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
-  const [analytics, setAnalytics] = useState<ExecutiveAnalytics | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load(): Promise<void> {
-      try {
-        const [dashRes, finRes, analyticsRes] = await Promise.all([
-          apiRequest<DashboardSummary>('/api/v1/dashboard/summary', { signal: controller.signal }),
-          apiRequest<FinanceSummary>('/api/v1/finance/summary', { signal: controller.signal }),
-          apiRequest<ExecutiveAnalytics>('/api/v1/dashboard/analytics', {
-            signal: controller.signal,
-          }),
-        ]);
-        setSummary(dashRes.data);
-        setFinance(finRes.data);
-        setAnalytics(analyticsRes.data);
-      } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof ApiClientError ? err.message : 'Failed to load dashboard.');
-      } finally {
-        setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      controller.abort();
+  const fetchAll = useCallback(async () => {
+    const [sumRes, finRes, anaRes] = await Promise.all([
+      apiRequest<OperationalSummary>('/api/v1/dashboard/summary'),
+      apiRequest<FinanceSummary>('/api/v1/finance/summary'),
+      apiRequest<AnalyticsData>('/api/v1/dashboard/analytics'),
+    ]);
+    return {
+      summary: sumRes.data,
+      finance: finRes.data,
+      analytics: anaRes.data,
     };
   }, []);
 
-  if (loading) {
-    return <p>Loading executive command center...</p>;
-  }
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await fetchAll();
+      setSummary(data.summary);
+      setFinance(data.finance);
+      setAnalytics(data.analytics);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to load dashboard.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchAll]);
 
-  const maxRev = Math.max(1, ...(analytics?.orders?.revenueByStatus.map((r) => r.amount) ?? [1]));
+  useEffect(() => {
+    let cancelled = false;
+    async function run(): Promise<void> {
+      try {
+        const data = await fetchAll();
+        if (!cancelled) {
+          setSummary(data.summary);
+          setFinance(data.finance);
+          setAnalytics(data.analytics);
+          setError(null);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setError(err instanceof ApiClientError ? err.message : 'Failed to load dashboard.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAll]);
+
+  const orderSegments =
+    analytics?.orders?.revenueByStatus.map((row) => ({
+      label: row.status.replaceAll('_', ' '),
+      value: row.count,
+      color: ORDER_STATUS_COLORS[row.status] ?? '#6c6159',
+    })) ??
+    summary?.salesOrders?.map((b) => ({
+      label: (b.status ?? 'OTHER').replaceAll('_', ' '),
+      value: b._count._all,
+      color: ORDER_STATUS_COLORS[b.status ?? ''] ?? '#6c6159',
+    })) ??
+    [];
+
+  const clusterBars =
+    analytics?.production?.clusterBreakdown.map((c) => ({
+      label: c.clusterName,
+      sublabel: `${c.clusterCode} · ${String(c.batchCount)} batches`,
+      valueLabel: `${String(c.producedUnits)} / ${String(c.targetUnits)} units`,
+      percent: c.targetUnits > 0 ? Math.round((c.producedUnits / c.targetUnits) * 100) : 0,
+      color: '#9e3e20',
+    })) ?? [];
+
+  const totalActionAlerts =
+    (analytics?.orders?.overdueCount ?? 0) +
+    (analytics?.procurement?.overdueCount ?? 0) +
+    (analytics?.inventory?.belowThresholdCount ?? 0) +
+    (analytics?.quality?.pendingCount ?? 0) +
+    (analytics?.workforce?.pendingEarningsCount ?? 0);
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-head">
         <div>
-          <h1>Welcome back, {user?.fullName ?? 'Operations Team'}</h1>
-          <p>
-            Real-time operational health across sales fulfillment, procurement, cluster production,
-            quality yield, and artisan payroll.
+          <span className="page-eyebrow">
+            <IconSparkles size={12} /> Executive Operations Command
+          </span>
+          <h1>Welcome back, {user?.fullName.split(' ')[0] ?? 'Leader'}</h1>
+          <p className="page-subtitle">
+            Live order pipeline, multi-cluster manufacturing output, QC yield &amp; artisan payroll
+            standing.
           </p>
         </div>
+
         <div className="page-actions">
-          {onAskAi && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                onAskAi(
-                  'Give me an executive operational briefing across overdue orders, low stock alerts, quality inspections, and unpaid earnings.',
-                );
-              }}
-            >
-              Brief Me With Kottravai AI
-            </button>
-          )}
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary"
             onClick={() => {
               window.print();
             }}
           >
-            Print Executive Summary
+            <IconPrinter size={15} /> Print Briefing
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={loading}
+            onClick={() => {
+              void reload();
+            }}
+          >
+            <IconRefresh size={15} /> {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+          {onAskAi && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                onAskAi(
+                  'Give me an executive operational briefing across overdue orders, low-stock reorder alerts, active production batches, QC defects, and unpaid artisan earnings.',
+                );
+              }}
+            >
+              <IconSparkles size={15} /> AI Executive Brief
+            </button>
+          )}
         </div>
       </div>
 
       <AlertBanner kind="error" message={error} />
 
-      {/* Top Executive KPI Row */}
-      <div className="grid-cards">
-        {finance?.salesTotal !== undefined && analytics?.orders && (
-          <KpiCard
-            label="Active Sales Pipeline"
-            value={formatInr(finance.salesTotal)}
-            hint={`${String(analytics.orders.openCount)} open • ${String(analytics.orders.overdueCount)} overdue • ${String(analytics.orders.fulfillmentRatePct)}% fulfilled`}
-            tone={analytics.orders.overdueCount > 0 ? 'warning' : 'success'}
-            action={
-              onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('orders');
-                  }}
-                >
-                  Open Orders →
-                </button>
-              )
-            }
-          />
-        )}
-
-        {analytics?.inventory && (
-          <KpiCard
-            label="Inventory Reorder Health"
-            value={`${String(analytics.inventory.belowThresholdCount)} Alerts`}
-            hint={`Out of ${String(analytics.inventory.totalRawMaterials)} active raw materials`}
-            tone={analytics.inventory.belowThresholdCount > 0 ? 'danger' : 'success'}
-            action={
-              onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('procurement');
-                  }}
-                >
-                  Review Stock →
-                </button>
-              )
-            }
-          />
-        )}
-
-        {analytics?.production && (
-          <KpiCard
-            label="Production Execution"
-            value={`${String(analytics.production.totalProducedUnits)} / ${String(analytics.production.totalTargetUnits)}`}
-            hint={`${String(analytics.production.activePlans)} active plans • ${String(analytics.production.completedBatches)}/${String(analytics.production.totalBatches)} batches done`}
-            action={
-              onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('production');
-                  }}
-                >
-                  Open Shop Floor →
-                </button>
-              )
-            }
-          />
-        )}
-
-        {analytics?.quality && (
-          <KpiCard
-            label="Quality First-Pass Yield"
-            value={`${String(analytics.quality.passYieldPct)}%`}
-            hint={`${String(analytics.quality.pendingCount)} pending • ${String(analytics.quality.reworkCount)} rework`}
-            tone={analytics.quality.passYieldPct >= 95 ? 'success' : 'warning'}
-            action={
-              onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('quality');
-                  }}
-                >
-                  Open QC →
-                </button>
-              )
-            }
-          />
-        )}
-
-        {analytics?.workforce && hasPermission('payments:read') && (
-          <KpiCard
-            label="Artisan Payroll Due"
-            value={formatInr(analytics.workforce.unpaidEarningsTotal)}
-            hint={`${formatInr(analytics.workforce.paidTotal)} settled • ${String(analytics.workforce.activeArtisans)} artisans`}
-            tone={Number(analytics.workforce.unpaidEarningsTotal) > 0 ? 'warning' : 'success'}
-            action={
-              onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('artisans');
-                  }}
-                >
-                  Settle Payroll →
-                </button>
-              )
-            }
-          />
-        )}
+      <div className="kpi-grid">
+        <KpiCard
+          label="Order Book Revenue"
+          tone="brand"
+          icon={<IconOrders size={16} />}
+          value={formatInr(finance?.salesTotal ?? 0)}
+          sub={`${String(finance?.salesOrderCount ?? analytics?.orders?.totalCount ?? 0)} orders · ${String(analytics?.orders?.openCount ?? 0)} open`}
+          trend={
+            analytics?.orders
+              ? `${String(analytics.orders.fulfillmentRatePct)}% fulfilled`
+              : undefined
+          }
+        />
+        <KpiCard
+          label="Production Progress"
+          tone="default"
+          icon={<IconProduction size={16} />}
+          value={`${String(analytics?.production?.totalProducedUnits ?? 0)} / ${String(analytics?.production?.totalTargetUnits ?? 0)}`}
+          sub={`${String(analytics?.production?.activePlans ?? 0)} active plans · ${String(analytics?.production?.completedBatches ?? 0)} completed batches`}
+        />
+        <KpiCard
+          label="Material & PO Risk"
+          tone={(analytics?.inventory?.belowThresholdCount ?? 0) > 0 ? 'warning' : 'success'}
+          icon={<IconProcurement size={16} />}
+          value={`${String(analytics?.inventory?.belowThresholdCount ?? 0)} Low Stock`}
+          sub={`Procurement: ${formatInr(finance?.procurementTotal ?? 0)} · ${String(analytics?.procurement?.overdueCount ?? 0)} overdue POs`}
+        />
+        <KpiCard
+          label="First-Pass Quality Yield"
+          tone={(analytics?.quality?.failedCount ?? 0) > 0 ? 'warning' : 'success'}
+          icon={<IconQuality size={16} />}
+          value={`${String(analytics?.quality?.passYieldPct ?? 100)}%`}
+          sub={`${String(analytics?.quality?.pendingCount ?? 0)} pending · ${String(analytics?.quality?.reworkCount ?? 0)} rework · ${String(analytics?.quality?.failedCount ?? 0)} failed`}
+        />
+        <KpiCard
+          label="Artisan Payable Pool"
+          tone="default"
+          icon={<IconArtisans size={16} />}
+          value={formatInr(
+            analytics?.workforce?.unpaidEarningsTotal ?? finance?.unpaidArtisanEarnings ?? 0,
+          )}
+          sub={`Paid to date: ${formatInr(analytics?.workforce?.paidTotal ?? finance?.paidArtisanTotal ?? 0)} · ${String(analytics?.workforce?.activeArtisans ?? 0)} active`}
+        />
       </div>
 
-      {/* Visual Analytics Bars */}
-      <div className="grid-two">
-        {analytics?.orders && (
-          <div className="card">
-            <div className="card-header-row">
-              <h3>Order Revenue Pipeline</h3>
-              {onAskAi && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onAskAi('Show order summary and highlight overdue risks.');
-                  }}
-                >
-                  Ask AI
-                </button>
-              )}
-            </div>
-            {analytics.orders.revenueByStatus.length === 0 ? (
-              <p>No sales orders yet.</p>
-            ) : (
-              analytics.orders.revenueByStatus.map((row) => (
-                <ProgressBarRow
-                  key={row.status}
-                  label={`${row.status} (${String(row.count)} orders)`}
-                  valueLabel={formatInr(row.amount)}
-                  percent={Math.round((row.amount / maxRev) * 100)}
-                  tone={
-                    row.status === 'FULFILLED'
-                      ? 'success'
-                      : row.status === 'DRAFT'
-                        ? 'warning'
-                        : 'primary'
-                  }
-                />
-              ))
-            )}
-          </div>
-        )}
-
-        {analytics?.production && (
-          <div className="card">
-            <div className="card-header-row">
-              <h3>Cluster Output vs Target</h3>
-              {onNavigate && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    onNavigate('production');
-                  }}
-                >
-                  Manage Batches →
-                </button>
-              )}
-            </div>
-            {analytics.production.clusterBreakdown.length === 0 ? (
-              <p>No production batches yet.</p>
-            ) : (
-              analytics.production.clusterBreakdown.map((c) => {
-                const pct =
-                  c.targetUnits > 0 ? Math.round((c.producedUnits / c.targetUnits) * 100) : 0;
-                return (
-                  <ProgressBarRow
-                    key={c.clusterCode}
-                    label={`${c.clusterCode} — ${c.clusterName} (${String(c.batchCount)} batches)`}
-                    valueLabel={`${String(c.producedUnits)} / ${String(c.targetUnits)} (${String(pct)}%)`}
-                    percent={pct}
-                    tone={pct >= 90 ? 'success' : pct >= 50 ? 'primary' : 'warning'}
-                  />
-                );
-              })
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Needs Attention Action Queue */}
-      <div className="grid-two">
-        {analytics?.orders && analytics.orders.overdueOrders.length > 0 && (
-          <div className="card">
-            <div className="card-header-row">
-              <h3>Needs Attention: Overdue Orders</h3>
-              <StatusBadge status={`${String(analytics.orders.overdueCount)} OVERDUE`} />
-            </div>
-            {analytics.orders.overdueOrders.map((o) => (
-              <div
-                key={o.id}
+      {/* Bottleneck Action Workbench */}
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h2>
+              <IconAlertTriangle
+                size={17}
                 style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '0.5rem 0',
-                  borderBottom: '1px solid var(--border)',
-                  gap: '0.5rem',
+                  verticalAlign: 'text-bottom',
+                  marginRight: '0.4rem',
+                  color: 'var(--gold)',
                 }}
-              >
-                <div>
-                  <strong>{o.orderNumber}</strong> — {o.customerName}
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    Due {o.dueDate ? o.dueDate.slice(0, 10) : '-'} • {formatInr(o.totalAmount)}
-                  </div>
-                </div>
-                {onNavigate && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      onNavigate('orders');
-                    }}
-                  >
-                    Fulfill
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {analytics?.inventory && analytics.inventory.topAlerts.length > 0 && (
-          <div className="card">
-            <div className="card-header-row">
-              <h3>Needs Attention: Material Shortfalls</h3>
-              <StatusBadge
-                status={`${String(analytics.inventory.belowThresholdCount)} LOW STOCK`}
               />
-            </div>
-            {analytics.inventory.topAlerts.map((a) => (
-              <div
-                key={a.rawMaterialId}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '0.5rem 0',
-                  borderBottom: '1px solid var(--border)',
-                  gap: '0.5rem',
-                }}
-              >
-                <div>
-                  <strong>{a.sku}</strong> — {a.name}
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    On-hand {String(a.onHand)} / Threshold {String(a.reorderThreshold)}{' '}
-                    {a.unitOfMeasure} (Short {String(a.shortfall)})
-                  </div>
-                </div>
-                {onNavigate && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      onNavigate('procurement');
-                    }}
-                  >
-                    Replenish
-                  </button>
-                )}
-              </div>
-            ))}
+              Needs Attention Today
+            </h2>
+            <p>
+              {totalActionAlerts > 0
+                ? `${String(totalActionAlerts)} operational bottleneck items detected across clusters.`
+                : 'All workflows are operating cleanly within SLA targets.'}
+            </p>
           </div>
-        )}
-      </div>
-
-      {/* Operational Status Breakdown Cards */}
-      {summary && (
-        <div className="grid-cards">
-          {summary.purchaseOrders && (
-            <div className="stat-card">
-              <h3>Purchase Orders</h3>
-              {summary.purchaseOrders.length === 0 ? (
-                <p>No purchase orders yet.</p>
-              ) : (
-                summary.purchaseOrders.map((g, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      marginBottom: '0.25rem',
-                    }}
-                  >
-                    <StatusBadge status={g.status ?? 'UNKNOWN'} />
-                    <strong>{g._count._all}</strong>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {summary.productionBatches && (
-            <div className="stat-card">
-              <h3>Production Batches</h3>
-              {summary.productionBatches.length === 0 ? (
-                <p>No batches yet.</p>
-              ) : (
-                summary.productionBatches.map((g, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      marginBottom: '0.25rem',
-                    }}
-                  >
-                    <StatusBadge status={g.status ?? 'UNKNOWN'} />
-                    <strong>{g._count._all}</strong>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {summary.qualityInspections && (
-            <div className="stat-card">
-              <h3>Quality Inspections</h3>
-              {summary.qualityInspections.length === 0 ? (
-                <p>No inspections yet.</p>
-              ) : (
-                summary.qualityInspections.map((g, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      marginBottom: '0.25rem',
-                    }}
-                  >
-                    <StatusBadge status={g.outcome ?? 'UNKNOWN'} />
-                    <strong>{g._count._all}</strong>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {finance && (
-            <div className="stat-card">
-              <h3>Operational Finance ({finance.currency})</h3>
-              {finance.salesTotal !== undefined && (
-                <p style={{ margin: '0.25rem 0' }}>Sales: {formatInr(finance.salesTotal)}</p>
-              )}
-              {finance.procurementTotal !== undefined && (
-                <p style={{ margin: '0.25rem 0' }}>
-                  Procurement: {formatInr(finance.procurementTotal)}
-                </p>
-              )}
-              {finance.unpaidArtisanEarnings !== undefined && (
-                <p style={{ margin: '0.25rem 0' }}>
-                  Unpaid Earnings: {formatInr(finance.unpaidArtisanEarnings)}
-                </p>
-              )}
-            </div>
+          {onAskAi && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                onAskAi(
+                  'Which raw materials are below reorder level and which sales orders are overdue?',
+                );
+              }}
+            >
+              <IconSparkles size={14} /> Analyze Bottlenecks
+            </button>
           )}
         </div>
-      )}
+
+        <div className="kpi-grid" style={{ marginBottom: 0 }}>
+          <div className="panel" style={{ marginBottom: 0, background: '#fcfaf6' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="kpi-label">Overdue Sales Orders</span>
+              <StatusBadge
+                status={(analytics?.orders?.overdueCount ?? 0) > 0 ? 'PENDING' : 'ACTIVE'}
+              />
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0.4rem 0' }}>
+              {analytics?.orders?.overdueCount ?? 0} overdue ·{' '}
+              {analytics?.orders?.dueSoonCount ?? 0} due soon
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onNavigate('orders');
+                }}
+              >
+                Open Orders <IconArrowRight size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="panel" style={{ marginBottom: 0, background: '#fcfaf6' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="kpi-label">Low-Stock Raw Materials</span>
+              <StatusBadge
+                status={
+                  (analytics?.inventory?.belowThresholdCount ?? 0) > 0
+                    ? 'REWORK_REQUIRED'
+                    : 'ACTIVE'
+                }
+              />
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0.4rem 0' }}>
+              {analytics?.inventory?.belowThresholdCount ?? 0} /{' '}
+              {analytics?.inventory?.totalRawMaterials ?? 0} materials low
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onNavigate('procurement');
+                }}
+              >
+                Replenish Stock <IconArrowRight size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="panel" style={{ marginBottom: 0, background: '#fcfaf6' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="kpi-label">QC Inspection Queue</span>
+              <StatusBadge
+                status={(analytics?.quality?.pendingCount ?? 0) > 0 ? 'PENDING' : 'PASSED'}
+              />
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0.4rem 0' }}>
+              {analytics?.quality?.pendingCount ?? 0} pending ·{' '}
+              {(analytics?.quality?.reworkCount ?? 0) + (analytics?.quality?.failedCount ?? 0)} CAPA
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onNavigate('quality');
+                }}
+              >
+                Review QC <IconArrowRight size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="panel" style={{ marginBottom: 0, background: '#fcfaf6' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="kpi-label">Pending Artisan Payouts</span>
+              <StatusBadge
+                status={(analytics?.workforce?.pendingEarningsCount ?? 0) > 0 ? 'PENDING' : 'PAID'}
+              />
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0.4rem 0' }}>
+              {analytics?.workforce?.pendingEarningsCount ?? 0} pending ·{' '}
+              {analytics?.workforce?.approvedEarningsCount ?? 0} ready
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onNavigate('artisans');
+                }}
+              >
+                Settle Payroll <IconArrowRight size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Visual Analytics Row */}
+      <div className="charts-grid">
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Order Pipeline Breakdown</h3>
+              <p>Distribution of sales orders by lifecycle stage</p>
+            </div>
+          </div>
+          <DonutChart
+            segments={orderSegments}
+            centerValue={String(analytics?.orders?.totalCount ?? 0)}
+            centerLabel="Orders"
+            emptyLabel="No sales orders recorded yet."
+          />
+        </section>
+
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Cluster Production Achievement</h3>
+              <p>Produced vs. planned unit targets per craft hub</p>
+            </div>
+          </div>
+          <HorizontalBarList
+            items={clusterBars}
+            emptyLabel="No cluster production batches recorded yet."
+          />
+        </section>
+
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Quality Assurance &amp; Workforce Health</h3>
+              <p>Inspection yield &amp; recent 30-day artisan attendance</p>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+            <YieldGauge
+              percent={analytics?.quality?.passYieldPct ?? 100}
+              label="Passed Inspection Units"
+              sublabel={`${String(analytics?.quality?.totalInspected ?? 0)} inspected · ${String(analytics?.quality?.totalRejected ?? 0)} rejected/reworked`}
+              color="#1d6b4a"
+            />
+            <YieldGauge
+              percent={analytics?.orders?.fulfillmentRatePct ?? 0}
+              label="Sales Order Fulfillment"
+              sublabel={`${String(analytics?.orders?.fulfilledCount ?? 0)} fulfilled of active orders`}
+              color="#9e3e20"
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Low Stock Heat Table + Overdue Watchlist */}
+      <div className="charts-grid" style={{ marginTop: '1.15rem' }}>
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Low-Stock Reorder Heatmap</h3>
+              <p>Raw materials currently at or below threshold</p>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onNavigate('procurement');
+                }}
+              >
+                Create PO
+              </button>
+            )}
+          </div>
+          {!analytics?.inventory?.topAlerts.length ? (
+            <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
+              All active raw materials are healthy above reorder levels.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Material</th>
+                    <th>On Hand</th>
+                    <th>Reorder Level</th>
+                    <th>Shortfall</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analytics.inventory.topAlerts.map((item) => (
+                    <tr key={item.rawMaterialId}>
+                      <td>
+                        <span className="cell-title">{item.name}</span>
+                        <span className="cell-sub mono">{item.sku}</span>
+                      </td>
+                      <td className="mono">
+                        {item.onHand} {item.unitOfMeasure}
+                      </td>
+                      <td className="mono">
+                        {item.reorderThreshold} {item.unitOfMeasure}
+                      </td>
+                      <td>
+                        <span className="badge badge-danger">
+                          -{item.shortfall} {item.unitOfMeasure}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="panel" style={{ marginBottom: 0 }}>
+          <div className="panel-head">
+            <div>
+              <h3>Overdue Fulfillment &amp; Supplier Watchlist</h3>
+              <p>Orders &amp; POs past scheduled delivery dates</p>
+            </div>
+          </div>
+          {!analytics?.orders?.overdueOrders.length &&
+          !analytics?.procurement?.overduePos.length ? (
+            <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
+              Zero overdue buyer orders or purchase orders right now.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Document</th>
+                    <th>Counterparty</th>
+                    <th>Value</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analytics.orders?.overdueOrders.map((o) => (
+                    <tr key={o.id}>
+                      <td>
+                        <span className="cell-title mono">{o.orderNumber}</span>
+                        <span className="cell-sub">
+                          Due {o.dueDate ? new Date(o.dueDate).toLocaleDateString() : 'N/A'}
+                        </span>
+                      </td>
+                      <td>{o.customerName}</td>
+                      <td className="mono">{formatInr(o.totalAmount)}</td>
+                      <td>
+                        <StatusBadge status={o.status} />
+                      </td>
+                    </tr>
+                  ))}
+                  {analytics.procurement?.overduePos.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <span className="cell-title mono">{p.poNumber}</span>
+                        <span className="cell-sub">
+                          ETA{' '}
+                          {p.expectedDate ? new Date(p.expectedDate).toLocaleDateString() : 'N/A'}
+                        </span>
+                      </td>
+                      <td>{p.supplierName}</td>
+                      <td className="mono">{formatInr(p.totalAmount)}</td>
+                      <td>
+                        <StatusBadge status={p.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
