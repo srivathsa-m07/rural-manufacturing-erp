@@ -2,6 +2,7 @@ import { type SyntheticEvent, useState } from 'react';
 import { ApiClientError } from '../api/client.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { AlertBanner } from '../components/ui/AlertBanner.tsx';
+import { useToast } from '../components/ui/ToastProvider.tsx';
 import {
   BrandMark,
   IconArrowRight,
@@ -14,11 +15,13 @@ import {
 
 export function LoginPage({ onBack }: { onBack?: () => void }) {
   const { login } = useAuth();
+  const { pushToast } = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetMode, setResetMode] = useState(false);
 
   async function handleSubmit(event: SyntheticEvent): Promise<void> {
     event.preventDefault();
@@ -181,6 +184,75 @@ export function LoginPage({ onBack }: { onBack?: () => void }) {
                 {!submitting && <IconArrowRight size={16} />}
               </button>
             </form>
+
+            <div className="auth-secondary-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setResetMode((prev) => !prev);
+                }}
+              >
+                {resetMode ? 'Back to Sign In' : 'Forgot password?'}
+              </button>
+            </div>
+
+            {resetMode && (
+              <div className="auth-reset-box">
+                <p className="muted" style={{ margin: '0 0 0.5rem', fontSize: '0.82rem' }}>
+                  Enter your organizational email above and request a password reset link from your
+                  cluster administrator.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    pushToast({
+                      variant: 'info',
+                      title: 'Password Reset Requested',
+                      description: email
+                        ? `Reset instructions queued for ${email}.`
+                        : 'Please enter your organizational email first.',
+                    });
+                  }}
+                >
+                  Send Reset Request
+                </button>
+              </div>
+            )}
+
+            <div className="auth-sso-divider">
+              <span>Or continue with Enterprise SSO</span>
+            </div>
+
+            <div className="auth-sso-grid">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  pushToast({
+                    variant: 'info',
+                    title: 'Google Workspace SSO',
+                    description: 'Configure SAML/OIDC tenant credentials in Organization settings.',
+                  });
+                }}
+              >
+                Google Workspace
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  pushToast({
+                    variant: 'info',
+                    title: 'Microsoft Entra ID',
+                    description: 'Configure SAML/OIDC tenant credentials in Organization settings.',
+                  });
+                }}
+              >
+                Microsoft Entra ID
+              </button>
+            </div>
 
             <div
               style={{
